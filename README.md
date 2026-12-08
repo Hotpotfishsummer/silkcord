@@ -1,4 +1,4 @@
-# 3d-tie-test
+# silkcord
 
 Real-time 3D rope & cloth XPBD physics simulation on a skinned VRM human mesh using Three.js, `three-mesh-bvh`, and TypeScript.
 
