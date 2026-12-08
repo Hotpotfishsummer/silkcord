@@ -11,6 +11,11 @@
     "poe:capstan": "tsx tools/capstan.ts",
     "poe:capstan-xpbd": "tsx tools/capstan-xpbd.ts",
     "poe:pressure": "tsx tools/pressure.ts",
+    "poe:self-collision": "tsx tools/self-collision.ts",
+    "poe:pose-solve": "tsx tools/pose-solve.ts",
+    "poe:futomomo": "tsx tools/futomomo.ts",
+    "poe:hogtie": "tsx tools/hogtie.ts",
+    "poe:shinju": "tsx tools/shinju.ts",
     "poe:perf": "tsx tools/perf.ts"
   },
   "dependencies": {

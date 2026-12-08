@@ -113,6 +113,11 @@ export class PlaceholderBody implements BodyProxy {
     for (const key of Object.keys(pose)) this.pose[key] = pose[key];
   }
 
+  /** The placeholder's update is already just part matrices + mesh; no separate heavy step exists. */
+  updatePartsOnly(): void {
+    this.update();
+  }
+
   update(): void {
     RIG.forEach((node, i) => {
       const matrix = this.parts[i].matrix;

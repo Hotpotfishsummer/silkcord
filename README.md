@@ -25,6 +25,11 @@ npm run dev
 - `npm run poe:capstan` — Run capstan friction verification script (Rapier placeholder rope)
 - `npm run poe:capstan-xpbd` — Run capstan friction verification for the main XPBD rope (`src/sim/rope.ts`)
 - `npm run poe:pressure` — Cross-check lambda-based contact pressure against the Laplace law `P = T / (R * w)`
+- `npm run poe:self-collision` — Verify capsule self-collision detection (segment-segment closest distance, three-state pair table)
+- `npm run poe:pose-solve` — Verify the joint-space projection solver (rope ties as unilateral max-distance constraints + self-collision projection)
+- `npm run poe:futomomo` — Verify the futomomo bundle wrap (folded shin+thigh) and its knee-lock tie
+- `npm run poe:hogtie` — Verify the hogtie closed-chain tie set (wrist/ankle columns + connectors block knee extension)
+- `npm run poe:shinju` — Verify the shinju chest harness structure (two bands + front stem) and settle
 - `npm run poe:perf` — Run performance benchmark script
 
 ## Attribution

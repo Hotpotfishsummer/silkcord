@@ -231,6 +231,16 @@ export class SkinnedBody implements BodyProxy {
   }
 
   update(): void {
+    this.applyPoseToParts();
+    this.collider.beginStep();
+    this.collider.refreshRenderMesh();
+  }
+
+  updatePartsOnly(): void {
+    this.applyPoseToParts();
+  }
+
+  private applyPoseToParts(): void {
     if (this.poseDirty) {
       const eulers = new Map<string, { x: number; y: number; z: number }>();
       for (const m of JOINT_MAP) {
@@ -269,9 +279,6 @@ export class SkinnedBody implements BodyProxy {
       _rotMat.makeBasis(_xAxis, _yAxis, _zAxis);
       part.matrix.copy(_rotMat).setPosition(_pA);
     }
-
-    this.collider.beginStep();
-    this.collider.refreshRenderMesh();
   }
 
   part(name: string): BodyPart {

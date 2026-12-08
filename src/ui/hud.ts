@@ -14,6 +14,7 @@ export interface HudHandle {
   setActivePreset: (preset: ShowcasePresetId | null) => void;
   setTensionVisible: (visible: boolean) => void;
   setPressureVisible: (visible: boolean) => void;
+  setCollisionWarning: (hit: { a: string; b: string; depthMm: number } | null) => void;
   destroy: () => void;
 }
 
@@ -82,6 +83,7 @@ export function buildHud(
   let lang = initialLang;
   let activePreset: ShowcasePresetId | null = 'forearmCrisscross';
   let legendMode: 'tension' | 'pressure' | null = initialShowTension ? 'tension' : null;
+  let collisionHit: { a: string; b: string; depthMm: number } | null = null;
 
   const topLeft = document.createElement('div');
   topLeft.className = 'hud-top-left';
@@ -163,8 +165,25 @@ export function buildHud(
   resetCamBtn.addEventListener('click', callbacks.onResetCamera);
   toolbar.append(hintEl, resetCamBtn);
 
-  bottomLeft.append(legend, toolbar);
+  const collisionWarning = document.createElement('div');
+  collisionWarning.className = 'hidden';
+  collisionWarning.style.cssText =
+    'background:rgba(160,30,30,0.88);color:#fff;padding:6px 10px;border-radius:8px;font-size:12px;margin-bottom:8px;max-width:300px;';
+
+  bottomLeft.append(collisionWarning, legend, toolbar);
   document.body.append(topLeft, bottomLeft);
+
+  function renderCollisionWarning(): void {
+    const msg = MESSAGES[lang];
+    if (collisionHit) {
+      collisionWarning.classList.remove('hidden');
+      const nameOf = (key: string) => msg.parts[key] ?? key;
+      collisionWarning.textContent =
+        `⚠ ${msg.collisionWarningTitle}: ${nameOf(collisionHit.a)} ↔ ${nameOf(collisionHit.b)} · ${collisionHit.depthMm.toFixed(0)} mm`;
+    } else {
+      collisionWarning.classList.add('hidden');
+    }
+  }
 
   function sync(): void {
     const msg = MESSAGES[lang];
@@ -198,6 +217,7 @@ export function buildHud(
 
     hintEl.textContent = msg.controlsHint;
     resetCamBtn.textContent = msg.resetCamera;
+    renderCollisionWarning();
   }
 
   sync();
@@ -219,6 +239,10 @@ export function buildHud(
     setPressureVisible(visible: boolean) {
       legendMode = visible ? 'pressure' : legendMode === 'pressure' ? null : legendMode;
       sync();
+    },
+    setCollisionWarning(hit: { a: string; b: string; depthMm: number } | null) {
+      collisionHit = hit;
+      renderCollisionWarning();
     },
     destroy() {
       topLeft.remove();

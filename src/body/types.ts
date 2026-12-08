@@ -36,6 +36,12 @@ export interface BodyProxy {
   setPose(pose: Pose): void;
   /** Recomputes the part matrices and the render mesh for the current pose. */
   update(): void;
+  /**
+   * Recomputes only the bone transforms and part matrices for the current
+   * pose, skipping the render-mesh / collision-mesh refresh. Used by the pose
+   * constraint solver, which evaluates many candidate poses per solve.
+   */
+  updatePartsOnly(): void;
 }
 
 /** The radius of `part` at a fraction `t` of the way along its axis. */

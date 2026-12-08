@@ -43,8 +43,11 @@ const PATTERNS: WrapPattern[] = [
   'helix',
   'figure8_wrists',
   'figure8_thighs',
+  'figure8_shins',
   'torso_harness',
   'arms_torso',
+  'futomomo',
+  'shinju',
 ];
 const CLOTH_PRESETS: ClothPreset[] = ['none', 'corset_band', 'skirt_wrap'];
 

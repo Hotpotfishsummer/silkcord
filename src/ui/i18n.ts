@@ -24,6 +24,7 @@ export interface I18nMessages {
   pressureLow: string;
   pressureMid: string;
   pressureHigh: string;
+  collisionWarningTitle: string;
   guiTitle: string;
   folders: {
     wrap: string;
@@ -99,6 +100,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
     pressureLow: '0 kPa 低压',
     pressureMid: '≈4.9 kPa 中等',
     pressureHigh: '9.8 kPa+ 高压',
+    collisionWarningTitle: '肢体穿透警告',
     guiTitle: '仿真参数控制',
     folders: {
       wrap: '缠绕设置（需重建绳索）',
@@ -149,8 +151,11 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       helix: '螺旋缠绕 (Helix)',
       figure8_wrists: '双腕 8 字绑 (Figure-8 Wrists)',
       figure8_thighs: '双腿 8 字绑 (Figure-8 Thighs)',
+      figure8_shins: '双踝 8 字绑 (Figure-8 Ankles)',
       torso_harness: '躯干交叉束缚 (Torso Harness)',
       arms_torso: '双臂+躯干连绑 (Arms & Torso)',
+      futomomo: '太股缚 (Futomomo)',
+      shinju: '真珠缚 (Shinju)',
     },
     parts: {
       torso: '躯干',
@@ -215,6 +220,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
     pressureLow: '0 kPa Low',
     pressureMid: '≈4.9 kPa Medium',
     pressureHigh: '9.8 kPa+ High',
+    collisionWarningTitle: 'Limb Penetration Warning',
     guiTitle: 'XPBD Tie Simulator',
     folders: {
       wrap: 'Wrap (requires rebuild)',
@@ -265,8 +271,11 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       helix: 'Helix',
       figure8_wrists: 'Figure-8 Wrists',
       figure8_thighs: 'Figure-8 Thighs',
+      figure8_shins: 'Figure-8 Ankles',
       torso_harness: 'Torso Harness',
       arms_torso: 'Arms & Torso',
+      futomomo: 'Futomomo',
+      shinju: 'Shinju',
     },
     parts: {
       torso: 'Torso',

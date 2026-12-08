@@ -6,8 +6,11 @@ export type WrapPattern =
   | 'helix'
   | 'figure8_wrists'
   | 'figure8_thighs'
+  | 'figure8_shins'
   | 'torso_harness'
-  | 'arms_torso';
+  | 'arms_torso'
+  | 'futomomo'
+  | 'shinju';
 
 export interface WrapSpec {
   /** Name of the body part to wrap (used for single-part patterns). */
@@ -346,6 +349,154 @@ function generateArmsTorso(
 }
 
 /**
+ * Futomomo: the shin is folded fully back against the thigh and the rope wraps
+ * the two capsules as one bundle. The cross-section loop is an ellipse around
+ * the midpoint of the two axes (semi-axis along the separation direction =
+ * half separation + mean radius; perpendicular = mean radius), sampled in the
+ * thigh's local frame using the shin's actual axis transformed into it, so it
+ * follows whatever fold angle the pose currently has. `from`/`to` span the
+ * thigh fraction where the bundle is wrapped (near the folded ankle end).
+ */
+function generateFutomomo(
+  thigh: BodyPart,
+  shin: BodyPart,
+  spec: WrapSpec,
+  ropeRadius: number,
+  segmentLength: number,
+  clearance: number,
+): GeneratedWrap {
+  const invThigh = thigh.matrix.clone().invert();
+  const s0 = new THREE.Vector3(0, 0, 0).applyMatrix4(shin.matrix).applyMatrix4(invThigh);
+  const s1 = new THREE.Vector3(0, shin.length, 0).applyMatrix4(shin.matrix).applyMatrix4(invThigh);
+
+  const turns = Math.max(1, spec.turns);
+  const totalAngle = turns * Math.PI * 2;
+  const restingPts: THREE.Vector3[] = [];
+  const tightPts: THREE.Vector3[] = [];
+
+  const steps = Math.max(64, Math.round((turns * 0.5) / segmentLength));
+  for (let s = 0; s <= steps; s++) {
+    const u = s / steps;
+    const t = spec.from + (spec.to - spec.from) * u;
+    const phi = u * totalAngle;
+    const y = t * thigh.length;
+
+    // Shin centre at the same height along the thigh (its axis, in thigh space).
+    const sy = THREE.MathUtils.clamp((y - s0.y) / (s1.y - s0.y || 1e-6), 0, 1);
+    const cSx = s0.x + (s1.x - s0.x) * sy;
+    const cSz = s0.z + (s1.z - s0.z) * sy;
+
+    const sep = Math.hypot(cSx, cSz);
+    const e1x = sep > 1e-6 ? cSx / sep : 1;
+    const e1z = sep > 1e-6 ? cSz / sep : 0;
+    const midX = cSx / 2;
+    const midZ = cSz / 2;
+
+    // Hull radius follows the LARGER capsule: when the fold is tight the axes
+    // nearly coincide and the bundle is one circle of max(rT, rS), not the mean.
+    const rHull = Math.max(radiusAt(thigh, t), radiusAt(shin, sy));
+    const aBase = sep / 2 + rHull + ropeRadius;
+    const bBase = rHull + ropeRadius;
+    const c = Math.cos(phi);
+    const sn = Math.sin(phi);
+
+    const point = (a: number, b: number) =>
+      new THREE.Vector3(
+        midX + e1x * a * c - e1z * b * sn,
+        y,
+        midZ + e1z * a * c + e1x * b * sn,
+      ).applyMatrix4(thigh.matrix);
+
+    restingPts.push(point(aBase + clearance, bBase + clearance));
+    tightPts.push(point(Math.max(0.01, aBase - spec.interference), Math.max(0.01, bBase - spec.interference)));
+  }
+
+  const restingWorld = resamplePolyline(restingPts, segmentLength);
+  const stepsOut = restingWorld.length / 3 - 1;
+  return {
+    restingWorld,
+    tightWorld: resamplePolyline(tightPts, segmentLength, stepsOut),
+    startPart: thigh,
+    endPart: thigh,
+  };
+}
+
+/**
+ * Shinju (chest harness): two elliptical bands — one across the upper chest,
+ * one under the bust — joined by a doubled vertical stem down the sternum.
+ * `from`/`to` span the whole harness; the top 40% and bottom 40% of the span
+ * are the bands, the middle is the stem gap. Like the torso harness it uses
+ * the laterally-widened ellipse (1.32 / 0.92). Front is local +Z.
+ */
+function generateShinju(
+  torso: BodyPart,
+  spec: WrapSpec,
+  ropeRadius: number,
+  segmentLength: number,
+  clearance: number,
+): GeneratedWrap {
+  const turns = Math.max(1, spec.turns);
+  const span = spec.to - spec.from;
+  const bandTop: [number, number] = [spec.from + span * 0.6, spec.to];
+  const bandBottom: [number, number] = [spec.from, spec.from + span * 0.4];
+  const restingPts: THREE.Vector3[] = [];
+  const tightPts: THREE.Vector3[] = [];
+
+  const radii = (t: number, layer: number) => {
+    const baseR = radiusAt(torso, t) + ropeRadius + layer;
+    return { rx: baseR * 1.32, rz: baseR * 0.92 };
+  };
+  // Bands are wound DOWNWARD and phased to start/end at the front (+Z,
+  // angle PI/2), so the front stems join them with no diagonal chords —
+  // a chorded transition once cut across the chest and blew up the settle.
+  const pushBand = (band: [number, number], layer: number) => {
+    const steps = Math.max(32, Math.round((turns * 0.7) / segmentLength));
+    for (let s = 0; s <= steps; s++) {
+      if (s === 0 && restingPts.length > 0) continue;
+      const u = s / steps;
+      const t = band[1] + (band[0] - band[1]) * u;
+      const angle = Math.PI / 2 + u * turns * Math.PI * 2;
+      const { rx, rz } = radii(t, layer);
+      const y = t * torso.length;
+      const c = Math.cos(angle);
+      const sn = Math.sin(angle);
+      restingPts.push(new THREE.Vector3((rx + clearance) * c, y, (rz + clearance) * sn).applyMatrix4(torso.matrix));
+      tightPts.push(
+        new THREE.Vector3(
+          Math.max(0.01, rx - spec.interference) * c,
+          y,
+          Math.max(0.01, rz - spec.interference) * sn,
+        ).applyMatrix4(torso.matrix),
+      );
+    }
+  };
+  const pushStem = (tFrom: number, tTo: number, layer: number) => {
+    const steps = Math.max(6, Math.round((Math.abs(tTo - tFrom) * torso.length) / segmentLength));
+    for (let s = 1; s <= steps; s++) {
+      const t = tFrom + (tTo - tFrom) * (s / steps);
+      const { rz } = radii(t, layer);
+      const y = t * torso.length;
+      restingPts.push(new THREE.Vector3(0, y, rz + clearance).applyMatrix4(torso.matrix));
+      tightPts.push(new THREE.Vector3(0, y, Math.max(0.01, rz - spec.interference)).applyMatrix4(torso.matrix));
+    }
+  };
+
+  pushBand(bandTop, 0);
+  pushStem(bandTop[0], bandBottom[1], ropeRadius * 0.4);
+  pushBand(bandBottom, ropeRadius * 0.4);
+  pushStem(bandBottom[0], bandTop[0], ropeRadius * 0.8);
+
+  const restingWorld = resamplePolyline(restingPts, segmentLength);
+  const stepsOut = restingWorld.length / 3 - 1;
+  return {
+    restingWorld,
+    tightWorld: resamplePolyline(tightPts, segmentLength, stepsOut),
+    startPart: torso,
+    endPart: torso,
+  };
+}
+
+/**
  * Generates world-space resting and tight rope paths for any supported wrap pattern.
  */
 export function generateWrap(
@@ -368,6 +519,17 @@ export function generateWrap(
   }
   if (pattern === 'figure8_thighs') {
     return generateFigure8(findPart('thighL'), findPart('thighR'), spec, ropeRadius, segmentLength, clearance);
+  }
+  if (pattern === 'figure8_shins') {
+    return generateFigure8(findPart('shinL'), findPart('shinR'), spec, ropeRadius, segmentLength, clearance);
+  }
+  if (pattern === 'futomomo') {
+    const thigh = findPart(spec.part);
+    const side = spec.part.endsWith('R') ? 'R' : 'L';
+    return generateFutomomo(thigh, findPart(`shin${side}`), spec, ropeRadius, segmentLength, clearance);
+  }
+  if (pattern === 'shinju') {
+    return generateShinju(findPart('torso'), spec, ropeRadius, segmentLength, clearance);
   }
   if (pattern === 'torso_harness') {
     return generateTorsoHarness(findPart('torso'), spec, ropeRadius, segmentLength, clearance);

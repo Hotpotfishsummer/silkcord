@@ -1,12 +1,22 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { SkinnedBody } from './body/skinnedBody';
+import { detectSelfCollisions } from './body/selfCollision';
 import { BodyView } from './render/bodyView';
 import { ClothView } from './render/clothView';
 import { RopeTube } from './render/ropeTube';
 import { Cloth } from './sim/cloth';
 import { coupleRopesAndCloth } from './sim/coupling';
 import { slewPose } from './sim/pose';
+import { solvePoseConstraints } from './sim/poseSolve';
+import {
+  DOUBLE_COLUMN_ANKLES,
+  DOUBLE_COLUMN_WRISTS,
+  futomomoTieSpec,
+  hogtieTies,
+  makeTie,
+  type Tie,
+} from './sim/ties';
 import { Rope } from './sim/rope';
 import { buildPanel, type Settings } from './ui/panel';
 import { applyShowcasePreset, buildHud } from './ui/hud';
@@ -113,6 +123,8 @@ interface RopeEntry {
 }
 
 const entries: RopeEntry[] = [];
+/** Active rope ties constraining the pose (e.g. the double column tie of a figure-8 wrist binding). */
+let activeTies: Tie[] = [];
 let cloth: Cloth | null = null;
 let clothView: ClothView | null = null;
 
@@ -152,6 +164,7 @@ function clearRopes(): void {
     scene.remove(tube.mesh);
   }
   entries.length = 0;
+  activeTies = [];
 }
 
 function addRope(): void {
@@ -168,6 +181,66 @@ function addRope(): void {
   const tube = new RopeTube(rope.particleCount, rope.radius, ropeMaterial);
   scene.add(tube.mesh);
   entries.push({ rope, tube });
+
+  // A figure-8 wrist binding is a double column tie: register the pose-level
+  // constraint with its limit measured in the pose the wrists are tied in, so
+  // the wrists can no longer be dragged apart than the rope allows.
+  if (
+    settings.pattern === 'figure8_wrists' &&
+    !activeTies.some((t) => t.id === DOUBLE_COLUMN_WRISTS.id)
+  ) {
+    activeTies.push(
+      makeTie(
+        body.parts,
+        DOUBLE_COLUMN_WRISTS.id,
+        DOUBLE_COLUMN_WRISTS.partA,
+        DOUBLE_COLUMN_WRISTS.atA,
+        DOUBLE_COLUMN_WRISTS.partB,
+        DOUBLE_COLUMN_WRISTS.atB,
+        1,
+      ),
+    );
+  }
+
+  // A futomomo rope registers its knee-lock tie on the wrapped leg, with the
+  // limit measured in the folded pose the leg is tied in.
+  if (settings.pattern === 'futomomo') {
+    const spec = futomomoTieSpec(settings.part.endsWith('R') ? 'R' : 'L');
+    if (!activeTies.some((t) => t.id === spec.id)) {
+      activeTies.push(makeTie(body.parts, spec.id, spec.partA, spec.atA, spec.partB, spec.atB, 1));
+    }
+  }
+
+  // An ankle figure-8 is the ankle double column tie.
+  if (
+    settings.pattern === 'figure8_shins' &&
+    !activeTies.some((t) => t.id === DOUBLE_COLUMN_ANKLES.id)
+  ) {
+    activeTies.push(
+      makeTie(
+        body.parts,
+        DOUBLE_COLUMN_ANKLES.id,
+        DOUBLE_COLUMN_ANKLES.partA,
+        DOUBLE_COLUMN_ANKLES.atA,
+        DOUBLE_COLUMN_ANKLES.partB,
+        DOUBLE_COLUMN_ANKLES.atB,
+        1,
+      ),
+    );
+  }
+
+  // Hogtie composition: once both column ties exist, the wrist-to-ankle
+  // connectors complete the closed chain (limits measured in the current pose).
+  const has = (id: string) => activeTies.some((t) => t.id === id);
+  if (
+    has(DOUBLE_COLUMN_WRISTS.id) &&
+    has(DOUBLE_COLUMN_ANKLES.id) &&
+    !has('hogtie-connector-l')
+  ) {
+    for (const tie of hogtieTies(body.parts, 1)) {
+      if (!has(tie.id)) activeTies.push(tie);
+    }
+  }
 }
 
 function rebuild(): void {
@@ -267,6 +340,7 @@ window.addEventListener('resize', () => {
 const clock = new THREE.Clock();
 const applied: Record<string, number> = { ...settings.pose };
 let accumulator = 0;
+let frameCount = 0;
 
 function frame(): void {
   accumulator += Math.min(clock.getDelta(), 0.1);
@@ -274,6 +348,10 @@ function frame(): void {
   let steps = 0;
   while (accumulator >= FIXED_DT && steps < 4) {
     slewPose(applied, settings.pose, MAX_JOINT_SPEED * FIXED_DT);
+    // Project the slewed pose back inside the self-collision limits and any
+    // active rope ties: this is what makes a binding actually restrict motion
+    // instead of just decorating the body.
+    solvePoseConstraints(body, applied, { ties: activeTies, iterations: 5 });
     body.setPose(applied);
     body.update();
     for (const { rope } of entries) rope.step(FIXED_DT);
@@ -294,6 +372,14 @@ function frame(): void {
 
   bodyView.applyIndentation(entries.map((e) => e.rope));
   bodyView.update();
+
+  // Residual self-collision readout: the solver projects the pose every step,
+  // but anything it could not clear is still surfaced in the HUD every few frames.
+  if (++frameCount % 6 === 0) {
+    const hits = detectSelfCollisions(body.parts);
+    const worst = hits[0];
+    hud.setCollisionWarning(worst ? { a: worst.a, b: worst.b, depthMm: worst.depth * 1000 } : null);
+  }
   clothView?.update();
   for (const { rope, tube } of entries) {
     if (settings.showPressure) {
