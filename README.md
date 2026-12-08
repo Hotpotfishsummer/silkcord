@@ -1,0 +1,30 @@
+# 3d-tie-test
+
+Real-time 3D rope & cloth XPBD physics simulation on a skinned VRM human mesh using Three.js, `three-mesh-bvh`, and TypeScript.
+
+## Features
+
+- **Skinned Mesh Collision**: CPU linear-blend skinning with `three-mesh-bvh` incremental `refit()`, smooth barycentric normals, and moving-surface Coulomb friction (`src/sim/meshCollider.ts`).
+- **XPBD Rope Solver**: Substepped XPBD solver with stretch/bend compliance, segment midpoint anti-penetration, rope-on-rope friction, progressive cinching, and per-edge tension inspection (`src/sim/rope.ts`).
+- **Wrap Patterns**: Single-limb `helix`, `crisscross`, `figure8_wrists`, `figure8_thighs`, `torso_harness`, and `arms_torso` (`src/sim/wrap.ts`).
+- **Soft-Tissue Indentation**: Per-region softness mask derived from VRM bone weights with volume-preserving bulge and local normal recomputation (`src/render/bodyView.ts`).
+- **XPBD Cloth & Coupling**: Cloth simulation (`corset_band`, `skirt_wrap`) with bidirectional rope-cloth contact (`src/sim/cloth.ts`, `src/sim/coupling.ts`).
+
+## Getting Started
+
+```bash
+npm install
+npm run dev
+```
+
+## Scripts
+
+- `npm run dev` — Start the Vite development server
+- `npm run build` — Type-check (`tsc --noEmit`) and build production bundle
+- `npm run typecheck` — Run TypeScript type checking
+- `npm run poe:capstan` — Run capstan friction verification script
+- `npm run poe:perf` — Run performance benchmark script
+
+## Attribution
+
+See [public/models/ATTRIBUTION.md](public/models/ATTRIBUTION.md) for base mesh (`fem_vroid.vrm`) attribution.

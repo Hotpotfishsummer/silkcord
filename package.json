@@ -1,0 +1,26 @@
+{
+  "name": "3d-tie-test",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "poe:capstan": "tsx tools/capstan.ts",
+    "poe:perf": "tsx tools/perf.ts"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "lil-gui": "^0.21.0",
+    "three": "0.187.0",
+    "three-mesh-bvh": "0.10.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.7.0",
+    "vite": "^7.0.0"
+  }
+}

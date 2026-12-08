@@ -1,0 +1,703 @@
+import * as THREE from 'three';
+import type { BodyPart } from '../body/types';
+import { BodyContactCollider } from './capsuleContact';
+import type { BodyCollider, ContactHit } from './collider';
+import { generateWrap, type WrapSpec } from './wrap';
+
+export interface RopeOptions {
+  radius: number;
+  segmentLength: number;
+  friction: number;
+  /** XPBD stretch compliance (m/N). Smaller = less stretch; 1e-6 gives <0.5% stretch. */
+  stretchCompliance?: number;
+  /** XPBD bending compliance (m/N). Larger = softer bending. */
+  bendCompliance?: number;
+  /** XPBD skin contact compliance (m/N). 0 = rigid surface, >0 = soft tissue indentation. */
+  skinCompliance?: number;
+  /** Maximum skin indentation depth in metres (hard bone stop). */
+  maxIndent?: number;
+  /** Target tightness scale (e.g. 0.90 = 10% cinched tighter). */
+  tightness?: number;
+  /** Seconds over which rest lengths smoothly cinch from initial to target tightness. */
+  cinchDuration?: number;
+  particleMass: number;
+  /** Number of XPBD substeps per frame. */
+  substeps?: number;
+  /** Constraint solver iterations per substep. */
+  iterations?: number;
+  /** Velocity damping per frame (0..1, higher = less damping). */
+  damping?: number;
+  gravity?: number;
+}
+
+export const DEFAULT_ROPE: RopeOptions = {
+  radius: 0.005,
+  segmentLength: 0.01,
+  friction: 0.5,
+  stretchCompliance: 1e-6,
+  bendCompliance: 5e-3,
+  skinCompliance: 0,
+  maxIndent: 0.004,
+  tightness: 0.92,
+  cinchDuration: 0.6,
+  particleMass: 0.002,
+  substeps: 10,
+  iterations: 4,
+  damping: 0.92,
+  gravity: -9.81,
+};
+
+/** How far outside the surface the rope starts, so its first contact is a clean one. */
+const START_CLEARANCE = 0.0002;
+
+/**
+ * A rope wrapped around one or more body parts, simulated with pure-TS XPBD,
+ * midpoint anti-penetration, rope-on-rope self-friction, and Coulomb surface friction.
+ */
+export class Rope {
+  readonly radius: number;
+  readonly particleCount: number;
+
+  private readonly collider: BodyCollider;
+  private readonly options: Required<RopeOptions>;
+
+  private readonly pos: Float32Array;
+  private readonly prevPos: Float32Array;
+  private readonly vel: Float32Array;
+  private readonly invMass: Float32Array;
+  private readonly restLen: Float32Array;
+  private readonly bendRestLen: Float32Array;
+  private readonly baseRestLen: Float32Array;
+  private readonly baseBendRestLen: Float32Array;
+  private readonly lambdaStretch: Float32Array;
+  private readonly lambdaBend: Float32Array;
+  private readonly depths: Float32Array;
+  private readonly tensions: Float32Array;
+  private readonly sortOrder: Int32Array;
+  // Per-particle cached contact plane from BVH (refreshed periodically across substeps).
+  private readonly cActive: Uint8Array;
+  private readonly cPx: Float32Array;
+  private readonly cPy: Float32Array;
+  private readonly cPz: Float32Array;
+  private readonly cNx: Float32Array;
+  private readonly cNy: Float32Array;
+  private readonly cNz: Float32Array;
+  private readonly cVx: Float32Array;
+  private readonly cVy: Float32Array;
+  private readonly cVz: Float32Array;
+  private readonly cSoft: Float32Array;
+  private readonly cMaxInd: Float32Array;
+  private cinchElapsed = 0;
+  private targetTightness: number;
+  private currentTightness = 1.0;
+
+  private readonly pinned: {
+    index: number;
+    part: BodyPart;
+    local: THREE.Vector3;
+    prevWorld: THREE.Vector3;
+    targetWorld: THREE.Vector3;
+  }[] = [];
+
+  private readonly hit: ContactHit = { distance: 0, nx: 0, ny: 0, nz: 0, vx: 0, vy: 0, vz: 0 };
+
+  constructor(
+    partsOrCollider: readonly BodyPart[] | BodyCollider,
+    partOrParts: BodyPart | readonly BodyPart[],
+    spec: WrapSpec,
+    options: RopeOptions = DEFAULT_ROPE,
+  ) {
+    this.collider = Array.isArray(partsOrCollider)
+      ? new BodyContactCollider(partsOrCollider)
+      : (partsOrCollider as BodyCollider);
+    const parts: readonly BodyPart[] = Array.isArray(partOrParts)
+      ? partOrParts
+      : Array.isArray(partsOrCollider)
+        ? partsOrCollider
+        : [partOrParts as BodyPart];
+
+    this.radius = options.radius;
+    this.options = {
+      radius: options.radius,
+      segmentLength: options.segmentLength,
+      friction: options.friction,
+      stretchCompliance: options.stretchCompliance ?? DEFAULT_ROPE.stretchCompliance!,
+      bendCompliance: options.bendCompliance ?? DEFAULT_ROPE.bendCompliance!,
+      skinCompliance: options.skinCompliance ?? DEFAULT_ROPE.skinCompliance!,
+      maxIndent: options.maxIndent ?? DEFAULT_ROPE.maxIndent!,
+      tightness: options.tightness ?? DEFAULT_ROPE.tightness!,
+      cinchDuration: options.cinchDuration ?? DEFAULT_ROPE.cinchDuration!,
+      particleMass: options.particleMass,
+      substeps: options.substeps ?? DEFAULT_ROPE.substeps!,
+      iterations: options.iterations ?? DEFAULT_ROPE.iterations!,
+      damping: options.damping ?? DEFAULT_ROPE.damping!,
+      gravity: options.gravity ?? DEFAULT_ROPE.gravity!,
+    };
+
+    const generated = generateWrap(parts, spec, options.radius, options.segmentLength, START_CLEARANCE);
+    const n = generated.restingWorld.length / 3;
+    this.particleCount = n;
+
+    this.pos = new Float32Array(n * 3);
+    this.prevPos = new Float32Array(n * 3);
+    this.vel = new Float32Array(n * 3);
+    this.invMass = new Float32Array(n);
+    this.restLen = new Float32Array(Math.max(0, n - 1));
+    this.bendRestLen = new Float32Array(Math.max(0, n - 2));
+    this.baseRestLen = new Float32Array(Math.max(0, n - 1));
+    this.baseBendRestLen = new Float32Array(Math.max(0, n - 2));
+    this.lambdaStretch = new Float32Array(Math.max(0, n - 1));
+    this.lambdaBend = new Float32Array(Math.max(0, n - 2));
+    this.depths = new Float32Array(n);
+    this.tensions = new Float32Array(Math.max(0, n - 1));
+    this.sortOrder = new Int32Array(n);
+    for (let i = 0; i < n; i++) this.sortOrder[i] = i;
+    this.cActive = new Uint8Array(n);
+    this.cPx = new Float32Array(n);
+    this.cPy = new Float32Array(n);
+    this.cPz = new Float32Array(n);
+    this.cNx = new Float32Array(n);
+    this.cNy = new Float32Array(n);
+    this.cNz = new Float32Array(n);
+    this.cVx = new Float32Array(n);
+    this.cVy = new Float32Array(n);
+    this.cVz = new Float32Array(n);
+    this.cSoft = new Float32Array(n);
+    this.cMaxInd = new Float32Array(n);
+    this.targetTightness = this.options.tightness;
+
+    const invM = 1 / this.options.particleMass;
+    this.invMass.fill(invM);
+    if (n > 0) this.invMass[0] = 0;
+    if (n > 1) this.invMass[n - 1] = 0;
+
+    this.collider.beginStep();
+    const conformHit: ContactHit = { distance: 0, nx: 0, ny: 0, nz: 0, vx: 0, vy: 0, vz: 0 };
+    const tightWorld = new Float32Array(n * 3);
+
+    for (let i = 0; i < n; i++) {
+      let x = generated.restingWorld[i * 3];
+      let y = generated.restingWorld[i * 3 + 1];
+      let z = generated.restingWorld[i * 3 + 2];
+
+      // Snap initial points onto the real collider surface unless it's a spanning bridge between limbs.
+      const isTightSurface =
+        spec.pattern === 'helix' || spec.pattern === 'crisscross' || spec.pattern === 'torso_harness';
+      const maxSnapDist = isTightSurface ? 0.06 : 0.015;
+      if (this.collider.query(x, y, z, options.radius, maxSnapDist, conformHit)) {
+        const delta = START_CLEARANCE - conformHit.distance;
+        x += conformHit.nx * delta;
+        y += conformHit.ny * delta;
+        z += conformHit.nz * delta;
+
+        const tightDelta = -spec.interference - conformHit.distance;
+        tightWorld[i * 3] = x + conformHit.nx * (tightDelta - delta);
+        tightWorld[i * 3 + 1] = y + conformHit.ny * (tightDelta - delta);
+        tightWorld[i * 3 + 2] = z + conformHit.nz * (tightDelta - delta);
+      } else {
+        tightWorld[i * 3] = generated.tightWorld[i * 3];
+        tightWorld[i * 3 + 1] = generated.tightWorld[i * 3 + 1];
+        tightWorld[i * 3 + 2] = generated.tightWorld[i * 3 + 2];
+      }
+
+      this.pos[i * 3] = x;
+      this.pos[i * 3 + 1] = y;
+      this.pos[i * 3 + 2] = z;
+      this.prevPos[i * 3] = x;
+      this.prevPos[i * 3 + 1] = y;
+      this.prevPos[i * 3 + 2] = z;
+    }
+
+    for (let i = 0; i + 1 < n; i++) {
+      const len = Math.hypot(
+        tightWorld[(i + 1) * 3] - tightWorld[i * 3],
+        tightWorld[(i + 1) * 3 + 1] - tightWorld[i * 3 + 1],
+        tightWorld[(i + 1) * 3 + 2] - tightWorld[i * 3 + 2],
+      );
+      this.baseRestLen[i] = len;
+      this.restLen[i] = len;
+    }
+
+    for (let i = 0; i + 2 < n; i++) {
+      const len = Math.hypot(
+        tightWorld[(i + 2) * 3] - tightWorld[i * 3],
+        tightWorld[(i + 2) * 3 + 1] - tightWorld[i * 3 + 1],
+        tightWorld[(i + 2) * 3 + 2] - tightWorld[i * 3 + 2],
+      );
+      this.baseBendRestLen[i] = len;
+      this.bendRestLen[i] = len;
+    }
+
+    const invStart = generated.startPart.matrix.clone().invert();
+    const invEnd = generated.endPart.matrix.clone().invert();
+    if (n > 0) {
+      const world0 = new THREE.Vector3(this.pos[0], this.pos[1], this.pos[2]);
+      this.pinned.push({
+        index: 0,
+        part: generated.startPart,
+        local: world0.clone().applyMatrix4(invStart),
+        prevWorld: world0.clone(),
+        targetWorld: world0.clone(),
+      });
+    }
+    if (n > 1) {
+      const last = (n - 1) * 3;
+      const worldN = new THREE.Vector3(this.pos[last], this.pos[last + 1], this.pos[last + 2]);
+      this.pinned.push({
+        index: n - 1,
+        part: generated.endPart,
+        local: worldN.clone().applyMatrix4(invEnd),
+        prevWorld: worldN.clone(),
+        targetWorld: worldN.clone(),
+      });
+    }
+  }
+
+  /** Advances the XPBD simulation by `dt` seconds. */
+  step(dt = 1 / 60): void {
+    const n = this.particleCount;
+    if (n === 0) return;
+
+    const {
+      substeps,
+      iterations,
+      gravity,
+      stretchCompliance,
+      bendCompliance,
+      skinCompliance,
+      maxIndent,
+      cinchDuration,
+      friction,
+      damping,
+      radius,
+    } = this.options;
+
+    // Progressively cinch rest lengths from 1.0 to targetTightness to build uniform tension without snapping.
+    if (cinchDuration > 0 && this.cinchElapsed < cinchDuration) {
+      this.cinchElapsed = Math.min(cinchDuration, this.cinchElapsed + dt);
+      const u = this.cinchElapsed / cinchDuration;
+      const smooth = u * u * (3 - 2 * u);
+      const scale = 1.0 + (this.targetTightness - 1.0) * smooth;
+      this.applyTightnessScale(scale);
+    } else if (this.currentTightness !== this.targetTightness) {
+      this.applyTightnessScale(this.targetTightness);
+    }
+    const dtSub = dt / substeps;
+    const dtSubSq = dtSub * dtSub;
+    const alphaStretch = stretchCompliance / dtSubSq;
+    const alphaBend = bendCompliance / dtSubSq;
+    const stepDamping = Math.pow(damping, 1 / substeps);
+    const minSelfDist = radius * 2;
+    const minSelfDistSq = minSelfDist * minSelfDist;
+
+    this.collider.beginStep();
+
+    for (const p of this.pinned) {
+      const idx = p.index * 3;
+      p.prevWorld.set(this.pos[idx], this.pos[idx + 1], this.pos[idx + 2]);
+      p.targetWorld.copy(p.local).applyMatrix4(p.part.matrix);
+    }
+
+    for (let sub = 0; sub < substeps; sub++) {
+      const t = (sub + 1) / substeps;
+
+      // 1. Interpolate pinned endpoints smoothly across substeps.
+      for (const p of this.pinned) {
+        const idx = p.index * 3;
+        this.prevPos[idx] = this.pos[idx];
+        this.prevPos[idx + 1] = this.pos[idx + 1];
+        this.prevPos[idx + 2] = this.pos[idx + 2];
+        this.pos[idx] = p.prevWorld.x + (p.targetWorld.x - p.prevWorld.x) * t;
+        this.pos[idx + 1] = p.prevWorld.y + (p.targetWorld.y - p.prevWorld.y) * t;
+        this.pos[idx + 2] = p.prevWorld.z + (p.targetWorld.z - p.prevWorld.z) * t;
+      }
+
+      // 2. Predict free particles.
+      for (let i = 0; i < n; i++) {
+        if (this.invMass[i] === 0) continue;
+        const idx = i * 3;
+        this.prevPos[idx] = this.pos[idx];
+        this.prevPos[idx + 1] = this.pos[idx + 1];
+        this.prevPos[idx + 2] = this.pos[idx + 2];
+
+        this.vel[idx + 1] += gravity * dtSub;
+        this.pos[idx] += this.vel[idx] * dtSub;
+        this.pos[idx + 1] += this.vel[idx + 1] * dtSub;
+        this.pos[idx + 2] += this.vel[idx + 2] * dtSub;
+      }
+
+      this.lambdaStretch.fill(0);
+      this.lambdaBend.fill(0);
+
+      // 3 & 4. Stretch & bend constraints.
+      const edgeCount = n - 1;
+      const bendCount = n - 2;
+      for (let iter = 0; iter < iterations; iter++) {
+        const forward = ((sub + iter) & 1) === 0;
+        for (let k = 0; k < edgeCount; k++) {
+          const e = forward ? k : edgeCount - 1 - k;
+          this.solveDistance(e, e + 1, this.restLen[e], alphaStretch, this.lambdaStretch, e);
+        }
+        for (let k = 0; k < bendCount; k++) {
+          const e = forward ? k : bendCount - 1 - k;
+          this.solveDistance(e, e + 2, this.bendRestLen[e], alphaBend, this.lambdaBend, e);
+        }
+      }
+
+      // 5. Self-collision + rope-on-rope friction via X-axis sweep-and-prune (O(N) average).
+      const selfFriction = friction * 0.8;
+      const order = this.sortOrder;
+      for (let a = 1; a < n; a++) {
+        const key = order[a];
+        const kx = this.pos[key * 3];
+        let b = a - 1;
+        while (b >= 0 && this.pos[order[b] * 3] > kx) {
+          order[b + 1] = order[b];
+          b--;
+        }
+        order[b + 1] = key;
+      }
+
+      for (let a = 0; a < n; a++) {
+        const i = order[a];
+        const i3 = i * 3;
+        const wi = this.invMass[i];
+        const xi = this.pos[i3];
+
+        for (let b = a + 1; b < n; b++) {
+          const j = order[b];
+          const j3 = j * 3;
+          const dx = this.pos[j3] - xi;
+          if (dx >= minSelfDist) break;
+          if (Math.abs(i - j) < 3) continue;
+
+          const wj = this.invMass[j];
+          const wSum = wi + wj;
+          if (wSum === 0) continue;
+
+          const dy = this.pos[j3 + 1] - this.pos[i3 + 1];
+          const dz = this.pos[j3 + 2] - this.pos[i3 + 2];
+          const distSq = dx * dx + dy * dy + dz * dz;
+          if (distSq >= minSelfDistSq || distSq < 1e-12) continue;
+
+          const dist = Math.sqrt(distSq);
+          const pen = minSelfDist - dist;
+          const invDist = 1 / dist;
+          const nx = dx * invDist;
+          const ny = dy * invDist;
+          const nz = dz * invDist;
+
+          const corr = pen / wSum;
+          if (wi > 0) {
+            this.pos[i3] -= nx * corr * wi;
+            this.pos[i3 + 1] -= ny * corr * wi;
+            this.pos[i3 + 2] -= nz * corr * wi;
+          }
+          if (wj > 0) {
+            this.pos[j3] += nx * corr * wj;
+            this.pos[j3 + 1] += ny * corr * wj;
+            this.pos[j3 + 2] += nz * corr * wj;
+          }
+
+          if (selfFriction > 0) {
+            const rvx = (this.pos[j3] - this.prevPos[j3]) - (this.pos[i3] - this.prevPos[i3]);
+            const rvy = (this.pos[j3 + 1] - this.prevPos[j3 + 1]) - (this.pos[i3 + 1] - this.prevPos[i3 + 1]);
+            const rvz = (this.pos[j3 + 2] - this.prevPos[j3 + 2]) - (this.pos[i3 + 2] - this.prevPos[i3 + 2]);
+            const rvn = rvx * nx + rvy * ny + rvz * nz;
+            const tx = rvx - rvn * nx;
+            const ty = rvy - rvn * ny;
+            const tz = rvz - rvn * nz;
+            const tLen = Math.hypot(tx, ty, tz);
+            if (tLen > 1e-9) {
+              const maxSlip = selfFriction * pen;
+              const dampScale = tLen <= maxSlip ? 1 : maxSlip / tLen;
+              const fCorr = dampScale / wSum;
+              if (wi > 0) {
+                this.pos[i3] += tx * fCorr * wi;
+                this.pos[i3 + 1] += ty * fCorr * wi;
+                this.pos[i3 + 2] += tz * fCorr * wi;
+              }
+              if (wj > 0) {
+                this.pos[j3] -= tx * fCorr * wj;
+                this.pos[j3 + 1] -= ty * fCorr * wj;
+                this.pos[j3 + 2] -= tz * fCorr * wj;
+              }
+            }
+          }
+        }
+      }
+
+      // 6a. Segment midpoint contact projection (run on BVH refresh substeps to eliminate chord sag).
+      const refreshBvh = sub === 0 || sub === Math.floor(substeps / 2);
+      if (refreshBvh) {
+        for (let i = 0; i + 1 < n; i++) {
+          const w0 = this.invMass[i];
+          const w1 = this.invMass[i + 1];
+          const wSum = w0 + w1;
+          if (wSum === 0) continue;
+
+          const a = i * 3;
+          const b = (i + 1) * 3;
+          const mx = 0.5 * (this.pos[a] + this.pos[b]);
+          const my = 0.5 * (this.pos[a + 1] + this.pos[b + 1]);
+          const mz = 0.5 * (this.pos[a + 2] + this.pos[b + 2]);
+
+          if (!this.collider.query(mx, my, mz, radius, 0, this.hit)) continue;
+          const pen = -this.hit.distance;
+          const localMaxIndent = this.hit.maxIndent ?? maxIndent;
+          const localCompliance = skinCompliance * (this.hit.softness ?? 1);
+          const minPush = Math.max(0, pen - localMaxIndent);
+          const wAvg = 0.5 * wSum;
+          const compliantPush = localCompliance > 0 ? pen / (1 + localCompliance / (wAvg * dtSubSq)) : pen;
+          const push = Math.max(minPush, compliantPush);
+
+          const s0 = w0 / wSum;
+          const s1 = w1 / wSum;
+          if (w0 > 0) {
+            this.pos[a] += this.hit.nx * push * s0;
+            this.pos[a + 1] += this.hit.ny * push * s0;
+            this.pos[a + 2] += this.hit.nz * push * s0;
+          }
+          if (w1 > 0) {
+            this.pos[b] += this.hit.nx * push * s1;
+            this.pos[b + 1] += this.hit.ny * push * s1;
+            this.pos[b + 2] += this.hit.nz * push * s1;
+          }
+        }
+      }
+
+      // 6b. Particle body surface contact projection + Coulomb friction (cached tangent plane between BVH refreshes).
+      this.depths.fill(0);
+      for (let i = 0; i < n; i++) {
+        const w = this.invMass[i];
+        if (w === 0) continue;
+        const idx = i * 3;
+        const px = this.pos[idx];
+        const py = this.pos[idx + 1];
+        const pz = this.pos[idx + 2];
+
+        let dist: number;
+        let nx: number;
+        let ny: number;
+        let nz: number;
+        let vx: number;
+        let vy: number;
+        let vz: number;
+        let softness: number;
+        let partMaxInd: number;
+
+        if (refreshBvh) {
+          if (this.collider.query(px, py, pz, radius, 0.008, this.hit)) {
+            this.cActive[i] = 1;
+            // Reconstruct surface-plus-radius plane point: p - n * hit.distance
+            this.cPx[i] = px - this.hit.nx * this.hit.distance;
+            this.cPy[i] = py - this.hit.ny * this.hit.distance;
+            this.cPz[i] = pz - this.hit.nz * this.hit.distance;
+            this.cNx[i] = this.hit.nx;
+            this.cNy[i] = this.hit.ny;
+            this.cNz[i] = this.hit.nz;
+            this.cVx[i] = this.hit.vx;
+            this.cVy[i] = this.hit.vy;
+            this.cVz[i] = this.hit.vz;
+            this.cSoft[i] = this.hit.softness ?? 1;
+            this.cMaxInd[i] = this.hit.maxIndent ?? maxIndent;
+            dist = this.hit.distance;
+            nx = this.hit.nx;
+            ny = this.hit.ny;
+            nz = this.hit.nz;
+            vx = this.hit.vx;
+            vy = this.hit.vy;
+            vz = this.hit.vz;
+            softness = this.cSoft[i];
+            partMaxInd = this.cMaxInd[i];
+          } else {
+            this.cActive[i] = 0;
+            continue;
+          }
+        } else {
+          if (!this.cActive[i]) continue;
+          nx = this.cNx[i];
+          ny = this.cNy[i];
+          nz = this.cNz[i];
+          dist = (px - this.cPx[i]) * nx + (py - this.cPy[i]) * ny + (pz - this.cPz[i]) * nz;
+          vx = this.cVx[i];
+          vy = this.cVy[i];
+          vz = this.cVz[i];
+          softness = this.cSoft[i];
+          partMaxInd = this.cMaxInd[i];
+        }
+
+        if (dist >= 0) continue;
+
+        const pen = -dist;
+        const localCompliance = skinCompliance * softness;
+        const minPush = Math.max(0, pen - partMaxInd);
+        const compliantPush =
+          localCompliance > 0 ? pen / (1 + localCompliance / (w * dtSubSq)) : pen;
+        const push = Math.max(minPush, compliantPush);
+
+        const afterX = px + nx * push;
+        const afterY = py + ny * push;
+        const afterZ = pz + nz * push;
+        const indent = Math.max(0, pen - push);
+        this.depths[i] = indent;
+
+        const sustainedNormal =
+          localCompliance > 0 ? (indent * w * dtSubSq) / localCompliance : 0;
+        const normalImpulse = Math.max(push, sustainedNormal);
+
+        // Coulomb friction against moving body surface.
+        const sx = vx / substeps;
+        const sy = vy / substeps;
+        const sz = vz / substeps;
+        const rx = afterX - this.prevPos[idx] - sx;
+        const ry = afterY - this.prevPos[idx + 1] - sy;
+        const rz = afterZ - this.prevPos[idx + 2] - sz;
+
+        const rn = rx * nx + ry * ny + rz * nz;
+        const tx = rx - rn * nx;
+        const ty = ry - rn * ny;
+        const tz = rz - rn * nz;
+        const tLen = Math.hypot(tx, ty, tz);
+
+        const maxStatic = friction * normalImpulse;
+        if (tLen > 1e-9 && maxStatic > 0) {
+          const scale = tLen <= maxStatic ? 1 : maxStatic / tLen;
+          this.pos[idx] = afterX - tx * scale;
+          this.pos[idx + 1] = afterY - ty * scale;
+          this.pos[idx + 2] = afterZ - tz * scale;
+        } else {
+          this.pos[idx] = afterX;
+          this.pos[idx + 1] = afterY;
+          this.pos[idx + 2] = afterZ;
+        }
+      }
+
+      // 7. Derive velocities for next substep.
+      const invDt = 1 / dtSub;
+      for (let i = 0; i < n; i++) {
+        if (this.invMass[i] === 0) continue;
+        const idx = i * 3;
+        this.vel[idx] = (this.pos[idx] - this.prevPos[idx]) * invDt * stepDamping;
+        this.vel[idx + 1] = (this.pos[idx + 1] - this.prevPos[idx + 1]) * invDt * stepDamping;
+        this.vel[idx + 2] = (this.pos[idx + 2] - this.prevPos[idx + 2]) * invDt * stepDamping;
+      }
+    }
+
+    // Update per-edge strain for tension visualization.
+    for (let i = 0; i + 1 < n; i++) {
+      const a = i * 3;
+      const b = (i + 1) * 3;
+      const len = Math.hypot(
+        this.pos[b] - this.pos[a],
+        this.pos[b + 1] - this.pos[a + 1],
+        this.pos[b + 2] - this.pos[a + 2],
+      );
+      const rest = this.restLen[i];
+      this.tensions[i] = rest > 1e-9 ? Math.max(0, (len - rest) / rest) : 0;
+    }
+
+    this.collider.endStep();
+  }
+
+  /** Backward-compatible alias for `step()`. */
+  update(dt = 1 / 60): void {
+    this.step(dt);
+  }
+
+  positions(): Float32Array {
+    return this.pos;
+  }
+
+  invMasses(): Float32Array {
+    return this.invMass;
+  }
+
+  contactDepths(): Float32Array {
+    return this.depths;
+  }
+
+  edgeTensions(): Float32Array {
+    return this.tensions;
+  }
+
+  maxStretch(): number {
+    let maxRatio = 0;
+    for (let i = 0; i < this.tensions.length; i++) {
+      if (this.tensions[i] > maxRatio) maxRatio = this.tensions[i];
+    }
+    return maxRatio;
+  }
+
+  restLength(edgeIndex: number): number {
+    return this.restLen[edgeIndex];
+  }
+
+  isPinned(particleIndex: number): boolean {
+    return this.invMass[particleIndex] === 0;
+  }
+
+  setFriction(friction: number): void {
+    this.options.friction = friction;
+  }
+
+  setSkinCompliance(compliance: number): void {
+    this.options.skinCompliance = compliance;
+  }
+
+  /** Scales all rest lengths relative to the initial tight path (e.g. 0.90 = tighter, 1.05 = looser). */
+  setTightness(scale: number): void {
+    this.targetTightness = scale;
+    if (this.cinchElapsed >= this.options.cinchDuration) {
+      this.applyTightnessScale(scale);
+    }
+  }
+
+  private applyTightnessScale(scale: number): void {
+    this.currentTightness = scale;
+    for (let i = 0; i < this.restLen.length; i++) this.restLen[i] = this.baseRestLen[i] * scale;
+    for (let i = 0; i < this.bendRestLen.length; i++) this.bendRestLen[i] = this.baseBendRestLen[i] * scale;
+  }
+
+  dispose(): void {
+    // Pure-TS buffers; nothing to unregister from an external physics world.
+  }
+
+  private solveDistance(
+    i0: number,
+    i1: number,
+    rest: number,
+    alphaTilde: number,
+    lambdas: Float32Array,
+    lambdaIndex: number,
+  ): void {
+    const w0 = this.invMass[i0];
+    const w1 = this.invMass[i1];
+    const wSum = w0 + w1;
+    if (wSum === 0) return;
+
+    const a = i0 * 3;
+    const b = i1 * 3;
+    const dx = this.pos[b] - this.pos[a];
+    const dy = this.pos[b + 1] - this.pos[a + 1];
+    const dz = this.pos[b + 2] - this.pos[a + 2];
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-9) return;
+
+    const c = len - rest;
+    const dLambda = (-c - alphaTilde * lambdas[lambdaIndex]) / (wSum + alphaTilde);
+    lambdas[lambdaIndex] += dLambda;
+
+    const scale = dLambda / len;
+    if (w0 > 0) {
+      this.pos[a] -= dx * scale * w0;
+      this.pos[a + 1] -= dy * scale * w0;
+      this.pos[a + 2] -= dz * scale * w0;
+    }
+    if (w1 > 0) {
+      this.pos[b] += dx * scale * w1;
+      this.pos[b + 1] += dy * scale * w1;
+      this.pos[b + 2] += dz * scale * w1;
+    }
+  }
+}
