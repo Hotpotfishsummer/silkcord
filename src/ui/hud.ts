@@ -13,6 +13,7 @@ export interface HudHandle {
   setLang: (lang: Lang) => void;
   setActivePreset: (preset: ShowcasePresetId | null) => void;
   setTensionVisible: (visible: boolean) => void;
+  setPressureVisible: (visible: boolean) => void;
   destroy: () => void;
 }
 
@@ -80,7 +81,7 @@ export function buildHud(
 ): HudHandle {
   let lang = initialLang;
   let activePreset: ShowcasePresetId | null = 'forearmCrisscross';
-  let tensionVisible = initialShowTension;
+  let legendMode: 'tension' | 'pressure' | null = initialShowTension ? 'tension' : null;
 
   const topLeft = document.createElement('div');
   topLeft.className = 'hud-top-left';
@@ -182,11 +183,18 @@ export function buildHud(
       btn.classList.toggle('active', activePreset === id);
     }
 
-    legend.classList.toggle('hidden', !tensionVisible);
-    legendTitle.textContent = msg.tensionLegendTitle;
-    tickLow.textContent = msg.tensionLow;
-    tickMid.textContent = msg.tensionMid;
-    tickHigh.textContent = msg.tensionHigh;
+    legend.classList.toggle('hidden', legendMode === null);
+    if (legendMode === 'pressure') {
+      legendTitle.textContent = msg.pressureLegendTitle;
+      tickLow.textContent = msg.pressureLow;
+      tickMid.textContent = msg.pressureMid;
+      tickHigh.textContent = msg.pressureHigh;
+    } else {
+      legendTitle.textContent = msg.tensionLegendTitle;
+      tickLow.textContent = msg.tensionLow;
+      tickMid.textContent = msg.tensionMid;
+      tickHigh.textContent = msg.tensionHigh;
+    }
 
     hintEl.textContent = msg.controlsHint;
     resetCamBtn.textContent = msg.resetCamera;
@@ -205,8 +213,12 @@ export function buildHud(
       sync();
     },
     setTensionVisible(visible: boolean) {
-      tensionVisible = visible;
-      legend.classList.toggle('hidden', !tensionVisible);
+      legendMode = visible ? 'tension' : legendMode === 'tension' ? null : legendMode;
+      sync();
+    },
+    setPressureVisible(visible: boolean) {
+      legendMode = visible ? 'pressure' : legendMode === 'pressure' ? null : legendMode;
+      sync();
     },
     destroy() {
       topLeft.remove();

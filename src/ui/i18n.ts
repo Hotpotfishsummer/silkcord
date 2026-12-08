@@ -20,6 +20,10 @@ export interface I18nMessages {
   tensionLow: string;
   tensionMid: string;
   tensionHigh: string;
+  pressureLegendTitle: string;
+  pressureLow: string;
+  pressureMid: string;
+  pressureHigh: string;
   guiTitle: string;
   folders: {
     wrap: string;
@@ -42,6 +46,7 @@ export interface I18nMessages {
     friction: string;
     skinSoftness: string;
     showTension: string;
+    showPressure: string;
     clothPreset: string;
     demoCorset: string;
     raiseArm: string;
@@ -61,6 +66,7 @@ export interface I18nMessages {
     friction: string;
     skinSoftness: string;
     showTension: string;
+    showPressure: string;
     showJointHandles: string;
   };
   patterns: Record<string, string>;
@@ -89,6 +95,10 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
     tensionLow: '0% 松弛',
     tensionMid: '4% 中等',
     tensionHigh: '8%+ 高张力',
+    pressureLegendTitle: '绳索压力热力图（接触压力）',
+    pressureLow: '0 kPa 低压',
+    pressureMid: '≈4.9 kPa 中等',
+    pressureHigh: '9.8 kPa+ 高压',
     guiTitle: '仿真参数控制',
     folders: {
       wrap: '缠绕设置（需重建绳索）',
@@ -111,6 +121,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       friction: '摩擦系数',
       skinSoftness: '皮肤柔软度',
       showTension: '显示张力热力图',
+      showPressure: '显示压力热力图',
       clothPreset: '布料服装',
       demoCorset: '演示：束腰布带 + 绳索耦合',
       raiseArm: '预设：抬起左臂',
@@ -130,6 +141,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       friction: '绳索与皮肤表面的静/动摩擦系数',
       skinSoftness: '皮肤法向柔顺度，越大勒痕越深',
       showTension: '按每段绳索应变率显示蓝-绿-红张力热力图',
+      showPressure: '按每段绳索对身体的接触压力显示蓝-绿-红压力热力图（红色 = 9.8 kPa 以上）',
       showJointHandles: '在 3D 人物关节上显示可拖拽控件，用鼠标直接拖动调整姿势',
     },
     patterns: {
@@ -199,6 +211,10 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
     tensionLow: '0% Slack',
     tensionMid: '4% Medium',
     tensionHigh: '8%+ High',
+    pressureLegendTitle: 'Rope Pressure Heatmap (Contact Pressure)',
+    pressureLow: '0 kPa Low',
+    pressureMid: '≈4.9 kPa Medium',
+    pressureHigh: '9.8 kPa+ High',
     guiTitle: 'XPBD Tie Simulator',
     folders: {
       wrap: 'Wrap (requires rebuild)',
@@ -221,6 +237,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       friction: 'Friction',
       skinSoftness: 'Skin Softness',
       showTension: 'Tension Heatmap',
+      showPressure: 'Pressure Heatmap',
       clothPreset: 'Garment',
       demoCorset: 'Demo: Cinched Corset + Rope',
       raiseArm: 'Demo: Raise Left Arm',
@@ -240,6 +257,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       friction: 'Surface friction between rope and skin',
       skinSoftness: 'Skin compliance; higher values produce deeper indentation',
       showTension: 'Color rope segments by strain (blue → green → red)',
+      showPressure: 'Color rope segments by contact pressure on the body (red = 9.8 kPa and above)',
       showJointHandles: 'Show draggable 3D joint handles on the character for direct posing',
     },
     patterns: {

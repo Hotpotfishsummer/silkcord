@@ -24,6 +24,7 @@ npm run dev
 - `npm run typecheck` — Run TypeScript type checking
 - `npm run poe:capstan` — Run capstan friction verification script (Rapier placeholder rope)
 - `npm run poe:capstan-xpbd` — Run capstan friction verification for the main XPBD rope (`src/sim/rope.ts`)
+- `npm run poe:pressure` — Cross-check lambda-based contact pressure against the Laplace law `P = T / (R * w)`
 - `npm run poe:perf` — Run performance benchmark script
 
 ## Attribution

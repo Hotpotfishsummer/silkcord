@@ -61,7 +61,12 @@ export class RopeTube {
     this.mesh.castShadow = true;
   }
 
-  update(points: Float32Array, tensions?: Float32Array | null): void {
+  /**
+   * @param values Optional per-edge heat values (strain for tension mode, Pa
+   * for pressure mode). `valueScale` is the value that maps to the top of the
+   * blue -> green -> red ramp (default 0.08 = 8% strain).
+   */
+  update(points: Float32Array, values?: Float32Array | null, valueScale = 0.08): void {
     const ringVerts = RING_SEGMENTS + 1;
     const n = this.particleCount;
 
@@ -107,11 +112,11 @@ export class RopeTube {
       const pz = points[i * 3 + 2];
 
       let cr = 1, cg = 1, cb = 1;
-      if (tensions) {
-        const tLeft = i > 0 ? tensions[i - 1] : tensions[0] ?? 0;
-        const tRight = i < tensions.length ? tensions[i] : tensions[tensions.length - 1] ?? 0;
-        // Map 0..8% strain to blue -> green -> red.
-        const norm = Math.min(1, Math.max(0, 0.5 * (tLeft + tRight) / 0.08));
+      if (values) {
+        const tLeft = i > 0 ? values[i - 1] : values[0] ?? 0;
+        const tRight = i < values.length ? values[i] : values[values.length - 1] ?? 0;
+        // Map 0..valueScale to blue -> green -> red.
+        const norm = Math.min(1, Math.max(0, 0.5 * (tLeft + tRight) / valueScale));
         if (norm < 0.5) {
           const u = norm * 2;
           cr = 0.2 * (1 - u) + 0.3 * u;

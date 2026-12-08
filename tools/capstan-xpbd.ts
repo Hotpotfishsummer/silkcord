@@ -36,6 +36,14 @@ const CYLINDER_RADIUS = 0.05;
 const ROPE_RADIUS = 0.005;
 const SEGMENT_LENGTH = 0.01;
 const SLIP_THRESHOLD = 0.02;
+/**
+ * A run only counts as "holding" if the rope also stays intact: with an
+ * anchored-friction solver the end-slip rule alone can be gamed by trading
+ * slip for elongation, so runs stretching past 20% are failures too. (The
+ * Rapier table has no such guard; several of its "limits" already sit above
+ * 100% stretch, i.e. elongation failures by this rule.)
+ */
+const MAX_HOLD_STRETCH = 0.2;
 const SETTLE_STEPS = 30;
 const MEASURE_STEPS = 150;
 const HOLD_FORCE = 0.5;
@@ -126,7 +134,10 @@ function run(halfTurns: number, mu: number, loadForce: number): Outcome {
 }
 
 function measureLimit(halfTurns: number, mu: number): { limit: number; capped: boolean; at: Outcome } {
-  const holds = (ratio: number) => run(halfTurns, mu, HOLD_FORCE * ratio).slip <= SLIP_THRESHOLD;
+  const holds = (ratio: number) => {
+    const outcome = run(halfTurns, mu, HOLD_FORCE * ratio);
+    return outcome.slip <= SLIP_THRESHOLD && outcome.maxStretch <= MAX_HOLD_STRETCH;
+  };
 
   let lo = 1;
   let hi = 4;

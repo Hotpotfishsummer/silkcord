@@ -103,6 +103,7 @@ const settings: Settings = {
   friction: 0.75,
   skinSoftness: 0.7,
   showTension: false,
+  showPressure: false,
   showJointHandles: true,
 };
 
@@ -138,8 +139,9 @@ function syncSimParams(): void {
 }
 
 function syncDisplay(): void {
-  ropeMaterial.color.setHex(settings.showTension ? 0xffffff : 0xb08a5a);
+  ropeMaterial.color.setHex(settings.showTension || settings.showPressure ? 0xffffff : 0xb08a5a);
   hud.setTensionVisible(settings.showTension);
+  hud.setPressureVisible(settings.showPressure);
   jointControls.setVisible(settings.showJointHandles);
 }
 
@@ -293,9 +295,15 @@ function frame(): void {
   bodyView.applyIndentation(entries.map((e) => e.rope));
   bodyView.update();
   clothView?.update();
-  const tensionOn = settings.showTension;
   for (const { rope, tube } of entries) {
-    tube.update(rope.positions(), tensionOn ? rope.edgeTensions() : null);
+    if (settings.showPressure) {
+      // Pressure ramp tops out at 9.8 kPa (top of the discomfort band).
+      tube.update(rope.positions(), rope.edgePressures(), 9800);
+    } else if (settings.showTension) {
+      tube.update(rope.positions(), rope.edgeTensions());
+    } else {
+      tube.update(rope.positions(), null);
+    }
   }
   controls.update();
   jointControls.update();

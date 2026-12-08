@@ -18,6 +18,7 @@ export interface Settings {
   friction: number;
   skinSoftness: number;
   showTension: boolean;
+  showPressure: boolean;
   showJointHandles: boolean;
 }
 
@@ -93,6 +94,9 @@ export function buildPanel(
   const tensionCtrl = sim
     .add(settings, 'showTension')
     .onChange(callbacks.onDisplayChange);
+  const pressureCtrl = sim
+    .add(settings, 'showPressure')
+    .onChange(callbacks.onDisplayChange);
 
   const pose = gui.addFolder(MESSAGES[initialLang].folders.pose);
   const jointHandlesCtrl = pose
@@ -159,6 +163,7 @@ export function buildPanel(
     frictionCtrl,
     softnessCtrl,
     tensionCtrl,
+    pressureCtrl,
   );
 
   const setLang = (lang: Lang) => {
@@ -186,6 +191,7 @@ export function buildPanel(
     frictionCtrl.name(msg.labels.friction);
     softnessCtrl.name(msg.labels.skinSoftness);
     tensionCtrl.name(msg.labels.showTension);
+    pressureCtrl.name(msg.labels.showPressure);
 
     raiseArmCtrl.name(msg.labels.raiseArm);
     wristsFrontCtrl.name(msg.labels.wristsFront);
@@ -209,6 +215,7 @@ export function buildPanel(
     frictionCtrl.domElement.title = msg.tooltips.friction;
     softnessCtrl.domElement.title = msg.tooltips.skinSoftness;
     tensionCtrl.domElement.title = msg.tooltips.showTension;
+    pressureCtrl.domElement.title = msg.tooltips.showPressure;
     jointHandlesCtrl.domElement.title = msg.tooltips.showJointHandles;
   };
 

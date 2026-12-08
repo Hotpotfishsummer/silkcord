@@ -96,6 +96,24 @@ export class Rope {
   private readonly cVz: Float32Array;
   private readonly cSoft: Float32Array;
   private readonly cMaxInd: Float32Array;
+  // Anchored-contact state for force-based Coulomb friction (Müller et al. 2020):
+  // a persistent surface anchor per particle, plus the normal lambda accumulated
+  // over the current and previous step, so the friction budget scales with the
+  // sustained normal load (tension) instead of one substep's positional push.
+  private readonly aActive: Uint8Array;
+  private readonly aPx: Float32Array;
+  private readonly aPy: Float32Array;
+  private readonly aPz: Float32Array;
+  private readonly lambdaStep: Float32Array;
+  private readonly lambdaPrev: Float32Array;
+  /** Normal lambda accumulated within the current substep only (midpoint + particle contact). */
+  private readonly lambdaSub: Float32Array;
+  /** Per-particle normal contact force (N) from the last completed step: lambdaPrev averaged per substep, / dtSub^2. */
+  private readonly contactForce: Float32Array;
+  /** Per-particle contact pressure (Pa): contactForce / (particle segment length * rope diameter). */
+  private readonly pressures: Float32Array;
+  /** Per-edge pressure (Pa), averaged from endpoint particles. */
+  private readonly edgePress: Float32Array;
   private cinchElapsed = 0;
   private targetTightness: number;
   private currentTightness = 1.0;
@@ -175,6 +193,16 @@ export class Rope {
     this.cVz = new Float32Array(n);
     this.cSoft = new Float32Array(n);
     this.cMaxInd = new Float32Array(n);
+    this.aActive = new Uint8Array(n);
+    this.aPx = new Float32Array(n);
+    this.aPy = new Float32Array(n);
+    this.aPz = new Float32Array(n);
+    this.lambdaStep = new Float32Array(n);
+    this.lambdaPrev = new Float32Array(n);
+    this.lambdaSub = new Float32Array(n);
+    this.contactForce = new Float32Array(n);
+    this.pressures = new Float32Array(n);
+    this.edgePress = new Float32Array(Math.max(0, n - 1));
     this.targetTightness = this.options.tightness;
 
     const invM = 1 / this.options.particleMass;
@@ -295,6 +323,7 @@ export class Rope {
     } else if (this.currentTightness !== this.targetTightness) {
       this.applyTightnessScale(this.targetTightness);
     }
+    this.lambdaStep.fill(0);
     const dtSub = dt / substeps;
     const dtSubSq = dtSub * dtSub;
     const alphaStretch = stretchCompliance / dtSubSq;
@@ -345,6 +374,7 @@ export class Rope {
 
       this.lambdaStretch.fill(0);
       this.lambdaBend.fill(0);
+      this.lambdaSub.fill(0);
 
       // 3 & 4. Stretch & bend constraints.
       const edgeCount = n - 1;
@@ -467,6 +497,11 @@ export class Rope {
           const wAvg = 0.5 * wSum;
           const compliantPush = localCompliance > 0 ? pen / (1 + localCompliance / (wAvg * dtSubSq)) : pen;
           const push = Math.max(minPush, compliantPush);
+          // Each endpoint's share of this projection is push/wSum in lambda units.
+          this.lambdaStep[i] += push / wSum;
+          this.lambdaStep[i + 1] += push / wSum;
+          this.lambdaSub[i] += push / wSum;
+          this.lambdaSub[i + 1] += push / wSum;
 
           const s0 = w0 / wSum;
           const s1 = w1 / wSum;
@@ -518,6 +553,28 @@ export class Rope {
             this.cVz[i] = this.hit.vz;
             this.cSoft[i] = this.hit.softness ?? 1;
             this.cMaxInd[i] = this.hit.maxIndent ?? maxIndent;
+            if (!this.aActive[i]) {
+              this.aActive[i] = 1;
+              this.aPx[i] = this.cPx[i];
+              this.aPy[i] = this.cPy[i];
+              this.aPz[i] = this.cPz[i];
+            } else {
+              // Keep the anchor glued to the same surface material point: follow
+              // the surface displacement at the first refresh of the step, then
+              // re-project onto the refreshed plane along its normal.
+              if (sub === 0) {
+                this.aPx[i] += this.hit.vx;
+                this.aPy[i] += this.hit.vy;
+                this.aPz[i] += this.hit.vz;
+              }
+              const ad =
+                (this.aPx[i] - this.cPx[i]) * this.hit.nx +
+                (this.aPy[i] - this.cPy[i]) * this.hit.ny +
+                (this.aPz[i] - this.cPz[i]) * this.hit.nz;
+              this.aPx[i] -= this.hit.nx * ad;
+              this.aPy[i] -= this.hit.ny * ad;
+              this.aPz[i] -= this.hit.nz * ad;
+            }
             dist = this.hit.distance;
             nx = this.hit.nx;
             ny = this.hit.ny;
@@ -529,6 +586,7 @@ export class Rope {
             partMaxInd = this.cMaxInd[i];
           } else {
             this.cActive[i] = 0;
+            this.aActive[i] = 0;
             continue;
           }
         } else {
@@ -552,6 +610,8 @@ export class Rope {
         const compliantPush =
           localCompliance > 0 ? pen / (1 + localCompliance / (w * dtSubSq)) : pen;
         const push = Math.max(minPush, compliantPush);
+        this.lambdaStep[i] += push / w;
+        this.lambdaSub[i] += push / w;
 
         const afterX = px + nx * push;
         const afterY = py + ny * push;
@@ -561,32 +621,93 @@ export class Rope {
 
         const sustainedNormal =
           localCompliance > 0 ? (indent * w * dtSubSq) / localCompliance : 0;
-        const normalImpulse = Math.max(push, sustainedNormal);
 
-        // Coulomb friction against moving body surface.
-        const sx = vx / substeps;
-        const sy = vy / substeps;
-        const sz = vz / substeps;
-        const rx = afterX - this.prevPos[idx] - sx;
-        const ry = afterY - this.prevPos[idx + 1] - sy;
-        const rz = afterZ - this.prevPos[idx + 2] - sz;
-
-        const rn = rx * nx + ry * ny + rz * nz;
-        const tx = rx - rn * nx;
-        const ty = ry - rn * ny;
-        const tz = rz - rn * nz;
-        const tLen = Math.hypot(tx, ty, tz);
-
-        const maxStatic = friction * normalImpulse;
-        if (tLen > 1e-9 && maxStatic > 0) {
-          const scale = tLen <= maxStatic ? 1 : maxStatic / tLen;
-          this.pos[idx] = afterX - tx * scale;
-          this.pos[idx + 1] = afterY - ty * scale;
-          this.pos[idx + 2] = afterZ - tz * scale;
+        if (this.aActive[i]) {
+          // Anchored Coulomb friction (Müller et al. 2020): while the tangential
+          // offset from the persistent contact anchor fits in the budget
+          // mu * this substep's accumulated normal lambda (converted to a
+          // positional correction via w), the contact sticks and the offset is
+          // cancelled. The anchor persistence is what removes the old
+          // per-substep creep: tangential load now has to defeat the full
+          // offset, not just one substep's motion. Past the budget the contact
+          // switches to dynamic friction: up to `budget` of this substep's
+          // incremental tangential motion is opposed, and the anchor re-forms
+          // at the slipped position.
+          const ox = afterX - this.aPx[i];
+          const oy = afterY - this.aPy[i];
+          const oz = afterZ - this.aPz[i];
+          const on = ox * nx + oy * ny + oz * nz;
+          const tx = ox - on * nx;
+          const ty = oy - on * ny;
+          const tz = oz - on * nz;
+          const tLen = Math.hypot(tx, ty, tz);
+          const budget = friction * (this.lambdaSub[i] + this.lambdaPrev[i] / substeps) * w;
+          if (tLen > 1e-9 && budget > 0 && tLen <= budget) {
+            this.pos[idx] = afterX - tx;
+            this.pos[idx + 1] = afterY - ty;
+            this.pos[idx + 2] = afterZ - tz;
+          } else if (budget > 0) {
+            const sx = vx / substeps;
+            const sy = vy / substeps;
+            const sz = vz / substeps;
+            const rx = afterX - this.prevPos[idx] - sx;
+            const ry = afterY - this.prevPos[idx + 1] - sy;
+            const rz = afterZ - this.prevPos[idx + 2] - sz;
+            const rn = rx * nx + ry * ny + rz * nz;
+            const dx = rx - rn * nx;
+            const dy = ry - rn * ny;
+            const dz = rz - rn * nz;
+            const dLen = Math.hypot(dx, dy, dz);
+            let fx = afterX;
+            let fy = afterY;
+            let fz = afterZ;
+            if (dLen > 1e-9) {
+              const s = Math.min(1, budget / dLen);
+              fx -= dx * s;
+              fy -= dy * s;
+              fz -= dz * s;
+            }
+            this.pos[idx] = fx;
+            this.pos[idx + 1] = fy;
+            this.pos[idx + 2] = fz;
+            // Re-anchor at the slipped position (projected onto the plane).
+            const ad = (fx - this.cPx[i]) * nx + (fy - this.cPy[i]) * ny + (fz - this.cPz[i]) * nz;
+            this.aPx[i] = fx - nx * ad;
+            this.aPy[i] = fy - ny * ad;
+            this.aPz[i] = fz - nz * ad;
+          } else {
+            this.pos[idx] = afterX;
+            this.pos[idx + 1] = afterY;
+            this.pos[idx + 2] = afterZ;
+          }
         } else {
-          this.pos[idx] = afterX;
-          this.pos[idx + 1] = afterY;
-          this.pos[idx + 2] = afterZ;
+          // No anchor yet (contact appeared on a cached plane): incremental
+          // per-substep friction against the moving surface.
+          const normalImpulse = Math.max(push, sustainedNormal);
+          const sx = vx / substeps;
+          const sy = vy / substeps;
+          const sz = vz / substeps;
+          const rx = afterX - this.prevPos[idx] - sx;
+          const ry = afterY - this.prevPos[idx + 1] - sy;
+          const rz = afterZ - this.prevPos[idx + 2] - sz;
+
+          const rn = rx * nx + ry * ny + rz * nz;
+          const tx = rx - rn * nx;
+          const ty = ry - rn * ny;
+          const tz = rz - rn * nz;
+          const tLen = Math.hypot(tx, ty, tz);
+
+          const maxStatic = friction * normalImpulse;
+          if (tLen > 1e-9 && maxStatic > 0) {
+            const scale = tLen <= maxStatic ? 1 : maxStatic / tLen;
+            this.pos[idx] = afterX - tx * scale;
+            this.pos[idx + 1] = afterY - ty * scale;
+            this.pos[idx + 2] = afterZ - tz * scale;
+          } else {
+            this.pos[idx] = afterX;
+            this.pos[idx + 1] = afterY;
+            this.pos[idx + 2] = afterZ;
+          }
         }
       }
 
@@ -614,6 +735,33 @@ export class Rope {
       this.tensions[i] = rest > 1e-9 ? Math.max(0, (len - rest) / rest) : 0;
     }
 
+    this.lambdaPrev.set(this.lambdaStep);
+
+    // Contact force / pressure for the completed step. XPBD constraint force is
+    // lambda / h^2 with h the substep dt; lambdaPrev sums the per-substep
+    // lambdas, so the mean force is (lambdaPrev / substeps) / dtSub^2
+    // = lambdaPrev * substeps / dt^2. Pressure divides by the particle's patch
+    // area: its share of rope length x the rope diameter as contact width.
+    // Cross-check: for a rope under tension T on a cylinder of radius R this
+    // reduces to the Laplace law P = T / (R * width). See tools/pressure.ts.
+    {
+      const forceScale = substeps / (dt * dt);
+      const width = 2 * this.options.radius;
+      const n = this.particleCount;
+      for (let i = 0; i < n; i++) {
+        const force = this.lambdaPrev[i] * forceScale;
+        this.contactForce[i] = force;
+        const left = i > 0 ? this.restLen[i - 1] : 0;
+        const right = i < n - 1 ? this.restLen[i] : 0;
+        const segLen = left > 0 && right > 0 ? 0.5 * (left + right) : left + right;
+        const area = segLen * width;
+        this.pressures[i] = area > 1e-12 ? force / area : 0;
+      }
+      for (let i = 0; i + 1 < n; i++) {
+        this.edgePress[i] = 0.5 * (this.pressures[i] + this.pressures[i + 1]);
+      }
+    }
+
     this.collider.endStep();
   }
 
@@ -636,6 +784,30 @@ export class Rope {
 
   edgeTensions(): Float32Array {
     return this.tensions;
+  }
+
+  /** Per-particle normal contact force (N) from the last completed step. */
+  contactForces(): Float32Array {
+    return this.contactForce;
+  }
+
+  /** Per-particle contact pressure (Pa) from the last completed step. */
+  contactPressures(): Float32Array {
+    return this.pressures;
+  }
+
+  /** Per-edge contact pressure (Pa), averaged from endpoint particles. */
+  edgePressures(): Float32Array {
+    return this.edgePress;
+  }
+
+  /** Peak per-particle contact pressure (Pa) from the last completed step. */
+  peakPressure(): number {
+    let peak = 0;
+    for (let i = 0; i < this.pressures.length; i++) {
+      if (this.pressures[i] > peak) peak = this.pressures[i];
+    }
+    return peak;
   }
 
   maxStretch(): number {
