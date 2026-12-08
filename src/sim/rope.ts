@@ -28,6 +28,12 @@ export interface RopeOptions {
   /** Velocity damping per frame (0..1, higher = less damping). */
   damping?: number;
   gravity?: number;
+  /**
+   * Pin both end particles to their body parts (default true, the wrap behaviour).
+   * Set false for free-ended ropes, e.g. force-loaded capstan tests where the ends
+   * are pulled by `setParticleForce` instead of being anchored.
+   */
+  pinEnds?: boolean;
 }
 
 export const DEFAULT_ROPE: RopeOptions = {
@@ -45,6 +51,7 @@ export const DEFAULT_ROPE: RopeOptions = {
   iterations: 4,
   damping: 0.92,
   gravity: -9.81,
+  pinEnds: true,
 };
 
 /** How far outside the surface the rope starts, so its first contact is a clean one. */
@@ -64,6 +71,8 @@ export class Rope {
   private readonly pos: Float32Array;
   private readonly prevPos: Float32Array;
   private readonly vel: Float32Array;
+  /** Persistent per-particle external force (N), applied every step until cleared. */
+  private readonly forces: Float32Array;
   private readonly invMass: Float32Array;
   private readonly restLen: Float32Array;
   private readonly bendRestLen: Float32Array;
@@ -132,6 +141,7 @@ export class Rope {
       iterations: options.iterations ?? DEFAULT_ROPE.iterations!,
       damping: options.damping ?? DEFAULT_ROPE.damping!,
       gravity: options.gravity ?? DEFAULT_ROPE.gravity!,
+      pinEnds: options.pinEnds ?? DEFAULT_ROPE.pinEnds!,
     };
 
     const generated = generateWrap(parts, spec, options.radius, options.segmentLength, START_CLEARANCE);
@@ -141,6 +151,7 @@ export class Rope {
     this.pos = new Float32Array(n * 3);
     this.prevPos = new Float32Array(n * 3);
     this.vel = new Float32Array(n * 3);
+    this.forces = new Float32Array(n * 3);
     this.invMass = new Float32Array(n);
     this.restLen = new Float32Array(Math.max(0, n - 1));
     this.bendRestLen = new Float32Array(Math.max(0, n - 2));
@@ -168,8 +179,10 @@ export class Rope {
 
     const invM = 1 / this.options.particleMass;
     this.invMass.fill(invM);
-    if (n > 0) this.invMass[0] = 0;
-    if (n > 1) this.invMass[n - 1] = 0;
+    if (this.options.pinEnds) {
+      if (n > 0) this.invMass[0] = 0;
+      if (n > 1) this.invMass[n - 1] = 0;
+    }
 
     this.collider.beginStep();
     const conformHit: ContactHit = { distance: 0, nx: 0, ny: 0, nz: 0, vx: 0, vy: 0, vz: 0 };
@@ -230,7 +243,7 @@ export class Rope {
 
     const invStart = generated.startPart.matrix.clone().invert();
     const invEnd = generated.endPart.matrix.clone().invert();
-    if (n > 0) {
+    if (this.options.pinEnds && n > 0) {
       const world0 = new THREE.Vector3(this.pos[0], this.pos[1], this.pos[2]);
       this.pinned.push({
         index: 0,
@@ -240,7 +253,7 @@ export class Rope {
         targetWorld: world0.clone(),
       });
     }
-    if (n > 1) {
+    if (this.options.pinEnds && n > 1) {
       const last = (n - 1) * 3;
       const worldN = new THREE.Vector3(this.pos[last], this.pos[last + 1], this.pos[last + 2]);
       this.pinned.push({
@@ -321,6 +334,10 @@ export class Rope {
         this.prevPos[idx + 2] = this.pos[idx + 2];
 
         this.vel[idx + 1] += gravity * dtSub;
+        const w = this.invMass[i];
+        this.vel[idx] += this.forces[idx] * w * dtSub;
+        this.vel[idx + 1] += this.forces[idx + 1] * w * dtSub;
+        this.vel[idx + 2] += this.forces[idx + 2] * w * dtSub;
         this.pos[idx] += this.vel[idx] * dtSub;
         this.pos[idx + 1] += this.vel[idx + 1] * dtSub;
         this.pos[idx + 2] += this.vel[idx + 2] * dtSub;
@@ -635,6 +652,18 @@ export class Rope {
 
   isPinned(particleIndex: number): boolean {
     return this.invMass[particleIndex] === 0;
+  }
+
+  /** Sets a persistent external force (N) on one particle, applied every step until cleared. No-op on pinned particles. */
+  setParticleForce(index: number, fx: number, fy: number, fz: number): void {
+    const idx = index * 3;
+    this.forces[idx] = fx;
+    this.forces[idx + 1] = fy;
+    this.forces[idx + 2] = fz;
+  }
+
+  clearParticleForces(): void {
+    this.forces.fill(0);
   }
 
   setFriction(friction: number): void {

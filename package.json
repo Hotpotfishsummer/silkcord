@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "poe:capstan": "tsx tools/capstan.ts",
+    "poe:capstan-xpbd": "tsx tools/capstan-xpbd.ts",
     "poe:perf": "tsx tools/perf.ts"
   },
   "dependencies": {
