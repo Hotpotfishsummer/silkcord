@@ -26,6 +26,7 @@
     "poe:rom": "tsx tools/rom.ts",
     "poe:knots": "tsx tools/knots.ts",
     "poe:validate": "tsx tools/validate.ts",
+    "poe:soft-tissue": "tsx tools/soft-tissue.ts",
     "poe:perf": "tsx tools/perf.ts"
   },
   "dependencies": {

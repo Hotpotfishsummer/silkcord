@@ -154,6 +154,7 @@ function materialName(mesh: THREE.Mesh): string {
  */
 export class SkinnedBody implements BodyProxy {
   readonly root: THREE.Group;
+  readonly skinMesh: THREE.SkinnedMesh;
   readonly parts: BodyPart[] = [];
   readonly mesh: BodyMesh;
   readonly collider: SkinnedMeshCollider;
@@ -163,9 +164,11 @@ export class SkinnedBody implements BodyProxy {
   private readonly partRefs: { part: BodyPart; start: THREE.Bone; end: THREE.Bone }[] = [];
   private readonly pose: Record<string, number> = {};
   private poseDirty = true;
+  private skinVersion = 0;
 
   private constructor(root: THREE.Group, bodySkinMesh: THREE.SkinnedMesh) {
     this.root = root;
+    this.skinMesh = bodySkinMesh;
 
     // Collect bones and their T-pose rest quaternions.
     root.traverse((obj) => {
@@ -272,6 +275,11 @@ export class SkinnedBody implements BodyProxy {
     }
   }
 
+  /** Monotonically increasing counter bumped whenever the pose updates. */
+  get poseVersion(): number {
+    return this.skinVersion;
+  }
+
   update(): void {
     this.applyPoseToParts();
     this.collider.beginStep();
@@ -321,6 +329,7 @@ export class SkinnedBody implements BodyProxy {
       this.root.updateMatrixWorld(true);
       this.collider.markDirty();
       this.poseDirty = false;
+      this.skinVersion++;
     }
 
     for (const { part, start, end } of this.partRefs) {

@@ -1,12 +1,18 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { JOINT_LIMITS, SkinnedBody } from './body/skinnedBody';
+import { ProceduralTorsoBody } from './body/proceduralTorso';
+import { buildSubdividedVrmSkin } from './body/vrmSubdiv';
 import { detectSelfCollisions } from './body/selfCollision';
 import { BodyView } from './render/bodyView';
 import { ClothView } from './render/clothView';
+import { createHighPerfWebGLRenderer, probeGpuCapabilities } from './render/gpuContext';
 import { RopeTube } from './render/ropeTube';
+import { SoftTissueView } from './render/softTissueView';
 import { Cloth } from './sim/cloth';
 import { coupleRopesAndCloth } from './sim/coupling';
+import { SoftTissueSim } from './sim/softTissue';
+import { SoftTissueGpuAccelerator } from './sim/softTissueGpu';
 import { createSlewHold, slewPose } from './sim/pose';
 import { solvePoseConstraints } from './sim/poseSolve';
 import {
@@ -28,6 +34,7 @@ import { buildPanel, type Settings } from './ui/panel';
 import { applyShowcasePreset, buildHud } from './ui/hud';
 import { getInitialLang, MESSAGES, saveLang, type Lang } from './ui/i18n';
 import { createJointControls } from './ui/jointControls';
+import { createTissueControls } from './ui/tissueControls';
 import './ui/styles.css';
 
 const FIXED_DT = 1 / 60;
@@ -35,12 +42,9 @@ const MAX_JOINT_SPEED = 2;
 
 const body = await SkinnedBody.load('/models/fem_vroid.vrm');
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
+const renderer = createHighPerfWebGLRenderer();
 document.body.appendChild(renderer.domElement);
+const gpuCaps = await probeGpuCapabilities(renderer);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x20242b);
@@ -52,18 +56,23 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 0.95, 0);
 controls.update();
 
-scene.add(new THREE.HemisphereLight(0xffffff, 0x3a3f4a, 1.1));
+scene.add(new THREE.HemisphereLight(0xf6f8ff, 0x3b404c, 1.05));
 
-const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-sun.position.set(2, 4, 3);
+const sun = new THREE.DirectionalLight(0xfff7ed, 2.05);
+sun.position.set(2.2, 4.0, 3.0);
 sun.castShadow = true;
-sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.camera.left = -2;
 sun.shadow.camera.right = 2;
 sun.shadow.camera.top = 2.5;
 sun.shadow.camera.bottom = -0.5;
-sun.shadow.bias = -0.0005;
+sun.shadow.bias = -0.0004;
 scene.add(sun);
+
+// Cool studio rim light to sculpt anatomical contours and rope creases cleanly
+const rimLight = new THREE.DirectionalLight(0xbcd6ff, 0.85);
+rimLight.position.set(-2.4, 2.2, -2.5);
+scene.add(rimLight);
 
 const ground = new THREE.Mesh(
   new THREE.PlaneGeometry(12, 12),
@@ -79,6 +88,59 @@ const bodyView = new BodyView(
 );
 scene.add(body.root);
 scene.add(bodyView.mesh);
+
+// 1:1 Phong-subdivided VRM soft-tissue setup (default recommended mode)
+const vrmSubdiv = buildSubdividedVrmSkin(body.skinMesh);
+const vrmPosedPos = new Float32Array(vrmSubdiv.data.restPositions.length);
+const vrmPosedNorm = new Float32Array(vrmSubdiv.data.restNormals.length);
+vrmSubdiv.skinToWorld(vrmPosedPos, vrmPosedNorm);
+
+const vrmSoftTissue = new SoftTissueSim(vrmSubdiv.data, vrmPosedPos, vrmPosedNorm);
+const vrmGpuAccel = await SoftTissueGpuAccelerator.create(vrmSubdiv.data, vrmPosedPos, vrmPosedNorm);
+const vrmSoftTissueView = new SoftTissueView(vrmSoftTissue, vrmSubdiv.data);
+scene.add(vrmSoftTissueView.mesh);
+
+// Procedural parametric mannequin setup
+const proceduralBody = new ProceduralTorsoBody();
+const procSoftTissue = new SoftTissueSim(
+  proceduralBody.data,
+  proceduralBody.posedPositions,
+  proceduralBody.posedNormals,
+);
+const procGpuAccel = await SoftTissueGpuAccelerator.create(
+  proceduralBody.data,
+  proceduralBody.posedPositions,
+  proceduralBody.posedNormals,
+);
+const procSoftTissueView = new SoftTissueView(procSoftTissue, proceduralBody.data);
+procSoftTissueView.mesh.visible = false;
+scene.add(procSoftTissueView.mesh);
+
+const tissueControls = createTissueControls({
+  scene,
+  camera,
+  domElement: renderer.domElement,
+  orbitControls: controls,
+  sim: vrmSoftTissue,
+});
+
+function activeSoftTissue(): SoftTissueSim {
+  return settings.bodyMode === 'procedural' ? procSoftTissue : vrmSoftTissue;
+}
+
+function activeGpuAccel(): SoftTissueGpuAccelerator | null {
+  return settings.bodyMode === 'procedural' ? procGpuAccel : vrmGpuAccel;
+}
+
+function activeCollider() {
+  if (settings.bodyMode === 'vrm_soft') return vrmSoftTissue;
+  if (settings.bodyMode === 'procedural') return procSoftTissue;
+  return body.collider;
+}
+
+function activeParts() {
+  return settings.bodyMode === 'procedural' ? proceduralBody.parts : body.parts;
+}
 
 const ropeMaterial = new THREE.MeshStandardMaterial({
   color: 0xb08a5a,
@@ -130,6 +192,24 @@ const settings: Settings = {
   showTension: false,
   showPressure: false,
   showJointHandles: true,
+  bodyMode: 'vrm_soft',
+  tissueTool: 'drag',
+  tissueView: 'clay',
+  tissueRadius: 0.068,
+  tissueStiffness: 1.0,
+  tissueDamping: 0.22,
+  tissueBulge: 0.75,
+  tissueCreep: 1.0,
+  torsoBust: 1.05,
+  torsoWaist: 1.0,
+  torsoHips: 1.05,
+  torsoThigh: 1.0,
+  gpuCompute: vrmGpuAccel !== null,
+  gpuStatus: vrmGpuAccel
+    ? `WebGPU Compute · ${vrmGpuAccel.adapterName}`
+    : `${gpuCaps.webgl2 ? 'WebGL2' : 'WebGL'} GPU Shader · ${gpuCaps.webglRenderer}`,
+  targetFps: vrmGpuAccel ? '120' : '60',
+  fpsReadout: '-- fps',
 };
 
 interface RopeEntry {
@@ -154,9 +234,62 @@ function rebuildCloth(): void {
   cloth = null;
   if (settings.clothPreset === 'none') return;
 
-  cloth = new Cloth(body.collider, body.parts, { preset: settings.clothPreset });
+  cloth = new Cloth(activeCollider(), activeParts(), { preset: settings.clothPreset });
   clothView = new ClothView(cloth, clothMaterial);
   scene.add(clothView.mesh);
+}
+
+function syncTissueParams(): void {
+  for (const sim of [vrmSoftTissue, procSoftTissue]) {
+    sim.config.stiffness = settings.tissueStiffness;
+    sim.config.damping = settings.tissueDamping;
+    sim.config.bulgeStrength = settings.tissueBulge;
+    sim.config.creepRate = settings.tissueCreep;
+  }
+  tissueControls.setMode(settings.tissueTool);
+  tissueControls.setRadius(settings.tissueRadius);
+  vrmSoftTissueView.setMode(settings.tissueView);
+  procSoftTissueView.setMode(settings.tissueView);
+  const accel = activeGpuAccel();
+  if (settings.gpuCompute && !accel) {
+    settings.gpuCompute = false;
+  }
+  settings.gpuStatus =
+    settings.gpuCompute && accel
+      ? `WebGPU Compute · ${accel.adapterName}`
+      : `${gpuCaps.webgl2 ? 'WebGL2' : 'WebGL'} GPU Shader · ${gpuCaps.webglRenderer}`;
+  panel.updateDisplay();
+}
+
+function applyBodyMode(): void {
+  const mode = settings.bodyMode;
+  const isVrmSoft = mode === 'vrm_soft';
+  const isVrmOrig = mode === 'vrm';
+  const isProc = mode === 'procedural';
+
+  body.root.visible = !isProc;
+  bodyView.mesh.visible = isVrmOrig;
+  vrmSoftTissueView.mesh.visible = isVrmSoft;
+  procSoftTissueView.mesh.visible = isProc;
+
+  const isSoft = isVrmSoft || isProc;
+  tissueControls.setSim(activeSoftTissue());
+  tissueControls.setEnabled(isSoft);
+  jointControls.setVisible(!isProc && settings.showJointHandles);
+
+  if (isVrmSoft) {
+    vrmSubdiv.skinToWorld(vrmPosedPos, vrmPosedNorm);
+    vrmSoftTissue.setRestSurface(vrmPosedPos, vrmPosedNorm);
+    vrmSoftTissue.reset();
+    vrmGpuAccel?.syncRestSurface(vrmSubdiv.data, vrmPosedPos, vrmPosedNorm);
+    vrmGpuAccel?.reset(vrmPosedPos);
+  } else if (isProc) {
+    procSoftTissue.reset();
+    procGpuAccel?.reset(proceduralBody.posedPositions);
+  }
+  syncTissueParams();
+  rebuildCloth();
+  rebuild();
 }
 
 function syncSimParams(): void {
@@ -171,7 +304,7 @@ function syncDisplay(): void {
   ropeMaterial.color.setHex(settings.showTension || settings.showPressure ? 0xffffff : 0xb08a5a);
   hud.setTensionVisible(settings.showTension);
   hud.setPressureVisible(settings.showPressure);
-  jointControls.setVisible(settings.showJointHandles);
+  jointControls.setVisible(settings.bodyMode === 'vrm' && settings.showJointHandles);
 }
 
 function clearRopes(): void {
@@ -185,9 +318,9 @@ function clearRopes(): void {
 }
 
 function addRope(): void {
-  applyPatternContext(false);
+  if (settings.bodyMode !== 'procedural') applyPatternContext(false);
   const isLargeTorso = settings.pattern === 'torso_harness' || settings.pattern === 'arms_torso';
-  const rope = new Rope(body.collider, body.parts, settings, {
+  const rope = new Rope(activeCollider(), activeParts(), settings, {
     radius: settings.ropeRadius,
     segmentLength: isLargeTorso ? 0.015 : 0.01,
     friction: settings.friction,
@@ -306,6 +439,13 @@ function applyPatternContext(full: boolean): void {
       Object.assign(applied, settings.pose);
       body.setPose(applied);
       body.update();
+      if (settings.bodyMode === 'vrm_soft') {
+        vrmSubdiv.skinToWorld(vrmPosedPos, vrmPosedNorm);
+        vrmSoftTissue.setRestSurface(vrmPosedPos, vrmPosedNorm);
+        vrmSoftTissue.reset();
+        vrmGpuAccel?.syncRestSurface(vrmSubdiv.data, vrmPosedPos, vrmPosedNorm);
+        vrmGpuAccel?.reset(vrmPosedPos);
+      }
     }
   }
   panel.updateDisplay();
@@ -407,6 +547,43 @@ const panel = buildPanel(
     },
     onSimParamChange: syncSimParams,
     onDisplayChange: syncDisplay,
+    onBodyModeChange: applyBodyMode,
+    onTissueParamChange: syncTissueParams,
+    onTorsoShapeChange: () => {
+      proceduralBody.rebuild({
+        bust: settings.torsoBust,
+        waist: settings.torsoWaist,
+        hips: settings.torsoHips,
+        thigh: settings.torsoThigh,
+      });
+      procSoftTissue.setRestSurface(proceduralBody.posedPositions, proceduralBody.posedNormals);
+      procSoftTissue.reset();
+      procGpuAccel?.syncRestSurface(
+        proceduralBody.data,
+        proceduralBody.posedPositions,
+        proceduralBody.posedNormals,
+      );
+      procGpuAccel?.reset(proceduralBody.posedPositions);
+      if (settings.bodyMode === 'procedural') rebuild();
+    },
+    onJiggleImpulse: () => {
+      if (settings.bodyMode === 'vrm') {
+        settings.bodyMode = 'vrm_soft';
+        applyBodyMode();
+      }
+      const accel = activeGpuAccel();
+      if (settings.gpuCompute && accel && accel.isHealthy) {
+        accel.queueImpulse(0.45, -0.32, 0.38);
+      } else {
+        activeSoftTissue().applyImpulse(0.45, -0.32, 0.38);
+      }
+    },
+    onResetTissue: () => {
+      activeSoftTissue().reset();
+      const restP =
+        settings.bodyMode === 'procedural' ? proceduralBody.posedPositions : vrmPosedPos;
+      activeGpuAccel()?.reset(restP);
+    },
   },
   initialLang,
 );
@@ -425,6 +602,13 @@ const hud = buildHud(initialLang, settings.showTension, {
     Object.assign(applied, settings.pose);
     body.setPose(applied);
     body.update();
+    if (settings.bodyMode === 'vrm_soft') {
+      vrmSubdiv.skinToWorld(vrmPosedPos, vrmPosedNorm);
+      vrmSoftTissue.setRestSurface(vrmPosedPos, vrmPosedNorm);
+      vrmSoftTissue.reset();
+      vrmGpuAccel?.syncRestSurface(vrmSubdiv.data, vrmPosedPos, vrmPosedNorm);
+      vrmGpuAccel?.reset(vrmPosedPos);
+    }
     rebuild();
     if (preset === 'hogtiePreset') {
       // Second rope: ankle column; addRope auto-adds the hogtie connectors.
@@ -461,8 +645,8 @@ const jointControls = createJointControls({
 
 body.setPose(settings.pose);
 body.update();
-rebuild();
-jointControls.setVisible(settings.showJointHandles);
+applyBodyMode();
+jointControls.setVisible(settings.bodyMode !== 'procedural' && settings.showJointHandles);
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -485,12 +669,49 @@ let feasibleSig = '';
 let lastFeasibleAt = -1000;
 let accumulator = 0;
 let frameCount = 0;
+let lastSyncedProcVer = -1;
+let lastSyncedVrmVer = -1;
+let gpuStepCounter = 0;
+let fpsFrames = 0;
+let fpsWindowStart = performance.now();
+
+function stepActiveSoftTissue(
+  sim: SoftTissueSim,
+  accel: SoftTissueGpuAccelerator | null,
+  stepDt: number,
+): void {
+  sim.config.substeps = settings.targetFps === '120' ? 2 : 3;
+  if (settings.gpuCompute && accel && accel.isHealthy) {
+    gpuStepCounter++;
+    accel.dispatchStep(
+      stepDt,
+      sim.config,
+      tissueControls.getGpuToolState(),
+      entries.map((e) => e.rope),
+    );
+    if (accel.consumeLatest(sim.renderMesh.positions, sim.compression, sim.bulge, sim.creep)) {
+      const refitBvh = entries.length > 0 ? gpuStepCounter % 2 === 0 : gpuStepCounter % 6 === 0;
+      sim.commitExternalUpdate(refitBvh);
+    }
+  } else {
+    if (settings.gpuCompute && accel && !accel.isHealthy) {
+      settings.gpuCompute = false;
+      settings.gpuStatus = `CPU Fallback (${accel.errorReason || 'WebGPU error'})`;
+      panel.updateDisplay();
+    }
+    tissueControls.applyActiveForce();
+    sim.applyRopeContacts(entries.map((e) => e.rope));
+    sim.step(stepDt);
+  }
+}
 
 function frame(): void {
-  accumulator += Math.min(clock.getDelta(), 0.1);
+  const stepDt = settings.targetFps === '120' ? 1 / 120 : FIXED_DT;
+  const maxSubFrames = settings.targetFps === '120' ? 3 : 4;
+  accumulator += Math.min(clock.getDelta(), 0.05);
 
   let steps = 0;
-  while (accumulator >= FIXED_DT && steps < 4) {
+  while (accumulator >= stepDt && steps < maxSubFrames) {
     const sig =
       activeTies.map((t) => t.id).join(',') +
       '|' +
@@ -508,7 +729,7 @@ function frame(): void {
       feasibleSig = sig;
       lastFeasibleAt = performance.now();
     }
-    slewPose(applied, feasibleTarget, MAX_JOINT_SPEED * FIXED_DT, slewHold.scales(feasibleTarget));
+    slewPose(applied, feasibleTarget, MAX_JOINT_SPEED * stepDt, slewHold.scales(feasibleTarget));
     // Safety projection of the slewed pose (the slew path between two
     // feasible poses can still cut a corner through a constraint, and
     // coupled joints shift the boundary as the pose moves). This is also
@@ -518,11 +739,38 @@ function frame(): void {
     const slewedPose = { ...applied };
     solvePoseConstraints(body, applied, { ties: activeTies, iterations: 5, limits: JOINT_LIMITS });
     slewHold.observe(slewedPose, applied, feasibleTarget);
-    body.setPose(applied);
-    body.update();
-    for (const { rope } of entries) rope.step(FIXED_DT);
+    if (settings.bodyMode === 'procedural') {
+      proceduralBody.setPose(applied);
+      proceduralBody.update();
+      const ver = proceduralBody.surfaceVersion;
+      if (ver !== lastSyncedProcVer) {
+        procSoftTissue.setRestSurface(proceduralBody.posedPositions, proceduralBody.posedNormals);
+        procGpuAccel?.syncRestSurface(
+          proceduralBody.data,
+          proceduralBody.posedPositions,
+          proceduralBody.posedNormals,
+        );
+        lastSyncedProcVer = ver;
+      }
+      stepActiveSoftTissue(procSoftTissue, procGpuAccel, stepDt);
+    } else if (settings.bodyMode === 'vrm_soft') {
+      body.setPose(applied);
+      body.updatePartsOnly();
+      const ver = body.poseVersion;
+      if (ver !== lastSyncedVrmVer) {
+        vrmSubdiv.skinToWorld(vrmPosedPos, vrmPosedNorm);
+        vrmSoftTissue.setRestSurface(vrmPosedPos, vrmPosedNorm);
+        vrmGpuAccel?.syncRestSurface(vrmSubdiv.data, vrmPosedPos, vrmPosedNorm);
+        lastSyncedVrmVer = ver;
+      }
+      stepActiveSoftTissue(vrmSoftTissue, vrmGpuAccel, stepDt);
+    } else {
+      body.setPose(applied);
+      body.update();
+    }
+    for (const { rope } of entries) rope.step(stepDt);
     if (cloth) {
-      cloth.step(FIXED_DT);
+      cloth.step(stepDt);
       if (entries.length > 0) {
         coupleRopesAndCloth(
           entries.map((e) => e.rope),
@@ -531,13 +779,29 @@ function frame(): void {
         );
       }
     }
-    accumulator -= FIXED_DT;
+    accumulator -= stepDt;
     steps++;
   }
-  if (steps === 4) accumulator = 0;
+  if (steps === maxSubFrames) accumulator = 0;
 
-  bodyView.applyIndentation(entries.map((e) => e.rope));
-  bodyView.update();
+  fpsFrames++;
+  const now = performance.now();
+  if (now - fpsWindowStart >= 500) {
+    const fps = Math.round((fpsFrames * 1000) / (now - fpsWindowStart));
+    settings.fpsReadout = `${fps} fps (${settings.targetFps} Hz target)`;
+    panel.updateGpuStatusDisplay();
+    fpsFrames = 0;
+    fpsWindowStart = now;
+  }
+
+  if (settings.bodyMode === 'procedural') {
+    procSoftTissueView.update();
+  } else if (settings.bodyMode === 'vrm_soft') {
+    vrmSoftTissueView.update();
+  } else {
+    bodyView.applyIndentation(entries.map((e) => e.rope));
+    bodyView.update();
+  }
 
   // Residual self-collision readout: the solver projects the pose every step,
   // but anything it could not clear is still surfaced in the HUD every few frames.

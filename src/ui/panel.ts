@@ -3,7 +3,12 @@ import { JOINT_LIMITS } from '../body/skinnedBody';
 import type { ClothPreset } from '../sim/cloth';
 import type { KnotKind } from '../sim/knots';
 import type { WrapPattern } from '../sim/wrap';
+import type { TissueVisualMode } from '../render/softTissueView';
+import type { TissueToolMode } from './tissueControls';
 import { MESSAGES, type Lang } from './i18n';
+
+export type BodyMode = 'vrm_soft' | 'vrm' | 'procedural';
+export type TargetFpsMode = '60' | '120';
 
 export interface Settings {
   pose: Record<string, number>;
@@ -22,6 +27,22 @@ export interface Settings {
   showTension: boolean;
   showPressure: boolean;
   showJointHandles: boolean;
+  bodyMode: BodyMode;
+  tissueTool: TissueToolMode;
+  tissueView: TissueVisualMode;
+  tissueRadius: number;
+  tissueStiffness: number;
+  tissueDamping: number;
+  tissueBulge: number;
+  tissueCreep: number;
+  torsoBust: number;
+  torsoWaist: number;
+  torsoHips: number;
+  torsoThigh: number;
+  gpuCompute: boolean;
+  gpuStatus: string;
+  targetFps: TargetFpsMode;
+  fpsReadout: string;
 }
 
 export interface PanelCallbacks {
@@ -35,12 +56,18 @@ export interface PanelCallbacks {
   onValidate: () => void;
   onSimParamChange: () => void;
   onDisplayChange: () => void;
+  onBodyModeChange: () => void;
+  onTissueParamChange: () => void;
+  onTorsoShapeChange: () => void;
+  onJiggleImpulse: () => void;
+  onResetTissue: () => void;
 }
 
 export interface PanelHandle {
   gui: GUI;
   setLang: (lang: Lang) => void;
   updateDisplay: () => void;
+  updateGpuStatusDisplay: () => void;
   /**
    * Restrict the part dropdown for the selected pattern: `allowed` limits
    * the choices, `fixed` additionally disables the control (single part).
@@ -66,6 +93,10 @@ const PATTERNS: WrapPattern[] = [
 ];
 const CLOTH_PRESETS: ClothPreset[] = ['none', 'corset_band', 'skirt_wrap'];
 const KNOTS: (KnotKind | 'none')[] = ['none', 'lark', 'hitch', 'hitch2'];
+const BODY_MODES: BodyMode[] = ['vrm_soft', 'vrm', 'procedural'];
+const TISSUE_TOOLS: TissueToolMode[] = ['drag', 'poke', 'off'];
+const TISSUE_VIEWS: TissueVisualMode[] = ['clay', 'softness', 'crease'];
+const TARGET_FPS_MODES: TargetFpsMode[] = ['60', '120'];
 
 function setOptionLabels(ctrl: Controller, keys: string[], labels: Record<string, string>): void {
   const opts: Record<string, string> = {};
@@ -81,6 +112,60 @@ export function buildPanel(
 ): PanelHandle {
   const gui = new GUI({ title: MESSAGES[initialLang].guiTitle });
   const allControllers: Controller[] = [];
+
+  const softTissueFolder = gui.addFolder(MESSAGES[initialLang].folders.softTissue);
+  const bodyModeCtrl = softTissueFolder
+    .add(settings, 'bodyMode', BODY_MODES)
+    .onChange(callbacks.onBodyModeChange);
+  const gpuComputeCtrl = softTissueFolder
+    .add(settings, 'gpuCompute')
+    .onChange(callbacks.onTissueParamChange);
+  const targetFpsCtrl = softTissueFolder
+    .add(settings, 'targetFps', TARGET_FPS_MODES)
+    .onChange(callbacks.onTissueParamChange);
+  const gpuStatusCtrl = softTissueFolder.add(settings, 'gpuStatus').disable();
+  const fpsReadoutCtrl = softTissueFolder.add(settings, 'fpsReadout').disable();
+  const tissueToolCtrl = softTissueFolder
+    .add(settings, 'tissueTool', TISSUE_TOOLS)
+    .onChange(callbacks.onTissueParamChange);
+  const tissueViewCtrl = softTissueFolder
+    .add(settings, 'tissueView', TISSUE_VIEWS)
+    .onChange(callbacks.onTissueParamChange);
+  const tissueRadiusCtrl = softTissueFolder
+    .add(settings, 'tissueRadius', 0.025, 0.14, 0.005)
+    .onChange(callbacks.onTissueParamChange);
+  const tissueStiffnessCtrl = softTissueFolder
+    .add(settings, 'tissueStiffness', 0.25, 2.0, 0.05)
+    .onChange(callbacks.onTissueParamChange);
+  const tissueDampingCtrl = softTissueFolder
+    .add(settings, 'tissueDamping', 0.05, 0.8, 0.02)
+    .onChange(callbacks.onTissueParamChange);
+  const tissueBulgeCtrl = softTissueFolder
+    .add(settings, 'tissueBulge', 0, 1.5, 0.05)
+    .onChange(callbacks.onTissueParamChange);
+  const tissueCreepCtrl = softTissueFolder
+    .add(settings, 'tissueCreep', 0, 2.0, 0.05)
+    .onChange(callbacks.onTissueParamChange);
+  const torsoBustCtrl = softTissueFolder
+    .add(settings, 'torsoBust', 0.5, 1.6, 0.05)
+    .onChange(callbacks.onTorsoShapeChange);
+  const torsoWaistCtrl = softTissueFolder
+    .add(settings, 'torsoWaist', 0.75, 1.35, 0.05)
+    .onChange(callbacks.onTorsoShapeChange);
+  const torsoHipsCtrl = softTissueFolder
+    .add(settings, 'torsoHips', 0.75, 1.35, 0.05)
+    .onChange(callbacks.onTorsoShapeChange);
+  const torsoThighCtrl = softTissueFolder
+    .add(settings, 'torsoThigh', 0.75, 1.35, 0.05)
+    .onChange(callbacks.onTorsoShapeChange);
+  const jiggleImpulseCtrl = softTissueFolder.add(
+    { jiggleImpulse: callbacks.onJiggleImpulse },
+    'jiggleImpulse',
+  );
+  const resetTissueCtrl = softTissueFolder.add(
+    { resetTissue: callbacks.onResetTissue },
+    'resetTissue',
+  );
 
   const wrap = gui.addFolder(MESSAGES[initialLang].folders.wrap);
   const patternCtrl = wrap.add(settings, 'pattern', PATTERNS);
@@ -189,6 +274,22 @@ export function buildPanel(
     softnessCtrl,
     tensionCtrl,
     pressureCtrl,
+    bodyModeCtrl,
+    gpuComputeCtrl,
+    targetFpsCtrl,
+    gpuStatusCtrl,
+    fpsReadoutCtrl,
+    tissueToolCtrl,
+    tissueViewCtrl,
+    tissueRadiusCtrl,
+    tissueStiffnessCtrl,
+    tissueDampingCtrl,
+    tissueBulgeCtrl,
+    tissueCreepCtrl,
+    torsoBustCtrl,
+    torsoWaistCtrl,
+    torsoHipsCtrl,
+    torsoThighCtrl,
   );
 
   let currentLang: Lang = initialLang;
@@ -203,6 +304,26 @@ export function buildPanel(
     clothFolder.title(msg.folders.cloth);
     sim.title(msg.folders.physics);
     pose.title(msg.folders.pose);
+    softTissueFolder.title(msg.folders.softTissue);
+
+    bodyModeCtrl.name(msg.labels.bodyMode);
+    gpuComputeCtrl.name(msg.labels.gpuCompute);
+    targetFpsCtrl.name(msg.labels.targetFps);
+    gpuStatusCtrl.name(msg.labels.gpuStatus);
+    fpsReadoutCtrl.name(msg.labels.fpsReadout);
+    tissueToolCtrl.name(msg.labels.tissueTool);
+    tissueViewCtrl.name(msg.labels.tissueView);
+    tissueRadiusCtrl.name(msg.labels.tissueRadius);
+    tissueStiffnessCtrl.name(msg.labels.tissueStiffness);
+    tissueDampingCtrl.name(msg.labels.tissueDamping);
+    tissueBulgeCtrl.name(msg.labels.tissueBulge);
+    tissueCreepCtrl.name(msg.labels.tissueCreep);
+    torsoBustCtrl.name(msg.labels.torsoBust);
+    torsoWaistCtrl.name(msg.labels.torsoWaist);
+    torsoHipsCtrl.name(msg.labels.torsoHips);
+    torsoThighCtrl.name(msg.labels.torsoThigh);
+    jiggleImpulseCtrl.name(msg.labels.jiggleImpulse);
+    resetTissueCtrl.name(msg.labels.resetTissue);
 
     patternCtrl.name(msg.labels.pattern);
     knotCtrl.name(msg.labels.knot);
@@ -237,6 +358,10 @@ export function buildPanel(
     if (partFixed) partCtrl.disable();
     else partCtrl.enable();
     setOptionLabels(clothPresetCtrl, CLOTH_PRESETS, msg.clothPresets);
+    setOptionLabels(bodyModeCtrl, BODY_MODES, msg.bodyModes);
+    setOptionLabels(tissueToolCtrl, TISSUE_TOOLS, msg.tissueTools);
+    setOptionLabels(tissueViewCtrl, TISSUE_VIEWS, msg.tissueViews);
+    setOptionLabels(targetFpsCtrl, TARGET_FPS_MODES, msg.targetFpsModes);
 
     for (const p of poseCtrls) p.ctrl.name(msg.poseKeys[p.key] ?? p.key);
 
@@ -263,6 +388,10 @@ export function buildPanel(
     setLang,
     updateDisplay: () => {
       for (const c of allControllers) c.updateDisplay();
+    },
+    updateGpuStatusDisplay: () => {
+      gpuStatusCtrl.updateDisplay();
+      fpsReadoutCtrl.updateDisplay();
     },
     setPartConstraints: (allowed, fixed) => {
       partAllowed = allowed;

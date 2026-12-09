@@ -58,6 +58,7 @@ export interface I18nMessages {
     cloth: string;
     physics: string;
     pose: string;
+    softTissue: string;
   };
   labels: {
     pattern: string;
@@ -84,6 +85,24 @@ export interface I18nMessages {
     wristsFront: string;
     resetPose: string;
     showJointHandles: string;
+    bodyMode: string;
+    tissueTool: string;
+    tissueView: string;
+    tissueRadius: string;
+    tissueStiffness: string;
+    tissueDamping: string;
+    tissueBulge: string;
+    tissueCreep: string;
+    torsoBust: string;
+    torsoWaist: string;
+    torsoHips: string;
+    torsoThigh: string;
+    jiggleImpulse: string;
+    resetTissue: string;
+    gpuCompute: string;
+    gpuStatus: string;
+    targetFps: string;
+    fpsReadout: string;
   };
   tooltips: {
     pattern: string;
@@ -105,6 +124,10 @@ export interface I18nMessages {
   knots: Record<string, string>;
   parts: Record<string, string>;
   clothPresets: Record<string, string>;
+  bodyModes: Record<string, string>;
+  tissueTools: Record<string, string>;
+  tissueViews: Record<string, string>;
+  targetFpsModes: Record<string, string>;
   poseKeys: Record<string, string>;
   jointHandles: Record<string, string>;
 }
@@ -172,6 +195,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       cloth: '布料模拟（Cloth）',
       physics: '物理参数（实时生效）',
       pose: '人体姿态调整',
+      softTissue: '软组织实验体（代码生成躯干）',
     },
     labels: {
       pattern: '缠绕模式',
@@ -198,6 +222,24 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       wristsFront: '预设：双手前伸',
       resetPose: '重置默认姿态',
       showJointHandles: '显示关节拖拽控件',
+      bodyMode: '躯体来源',
+      tissueTool: '鼠标交互工具',
+      tissueView: '表面可视化',
+      tissueRadius: '作用半径 (m)',
+      tissueStiffness: '软组织弹性刚度',
+      tissueDamping: '阻尼（越低越晃）',
+      tissueBulge: '挤压溢出隆起',
+      tissueCreep: '粘弹性残余勒痕',
+      torsoBust: '体型：胸部丰满度',
+      torsoWaist: '体型：腰围倍率',
+      torsoHips: '体型：臀围倍率',
+      torsoThigh: '体型：大腿围倍率',
+      jiggleImpulse: '一键晃动测试（施加脉冲）',
+      resetTissue: '重置软组织与残痕',
+      gpuCompute: '启用 GPU 加速（WebGPU 计算）',
+      gpuStatus: '当前 GPU 后端',
+      targetFps: '目标帧率 / 物理频率',
+      fpsReadout: '实时帧率',
     },
     tooltips: {
       pattern: '选择绳索的缠绕几何路径',
@@ -251,6 +293,25 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       none: '无布料（纯白模）',
       corset_band: '束腰/裹胸布带 (Corset)',
       skirt_wrap: '裹身短裙 (Skirt Wrap)',
+    },
+    bodyModes: {
+      vrm_soft: 'VRM 1:1 细分软组织版（推荐）',
+      vrm: 'VRM 原版白模',
+      procedural: '代码生成参数化人台（可调体型）',
+    },
+    tissueTools: {
+      drag: '拖拽皮肤（拉扯+回弹）',
+      poke: '按压皮肤（凹陷+溢出+残痕）',
+      off: '关闭（仅旋转视角）',
+    },
+    tissueViews: {
+      clay: '白模 + 勒痕着暗/微红',
+      softness: '皮下软度/厚度热图',
+      crease: '压痕(红) / 溢出隆起(青)',
+    },
+    targetFpsModes: {
+      '60': '60 FPS（标准省电）',
+      '120': '120 FPS（高刷丝滑）',
     },
     poseKeys: {
       shoulderL: '左肩外展',
@@ -357,6 +418,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       cloth: 'Cloth Simulation',
       physics: 'Physics (live)',
       pose: 'Pose',
+      softTissue: 'Soft Tissue Lab (Procedural Torso)',
     },
     labels: {
       pattern: 'Pattern',
@@ -383,6 +445,24 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       wristsFront: 'Demo: Wrists Front',
       resetPose: 'Reset Pose',
       showJointHandles: 'Show Joint Handles',
+      bodyMode: 'Body Source',
+      tissueTool: 'Surface Tool',
+      tissueView: 'Surface Shading',
+      tissueRadius: 'Tool Radius (m)',
+      tissueStiffness: 'Tissue Stiffness',
+      tissueDamping: 'Tissue Damping',
+      tissueBulge: 'Volume Bulge',
+      tissueCreep: 'Viscoelastic Creep',
+      torsoBust: 'Shape: Bust',
+      torsoWaist: 'Shape: Waist',
+      torsoHips: 'Shape: Hips',
+      torsoThigh: 'Shape: Thighs',
+      jiggleImpulse: 'Jiggle Test Impulse',
+      resetTissue: 'Reset Tissue & Creases',
+      gpuCompute: 'GPU Compute (WebGPU)',
+      gpuStatus: 'Active GPU Backend',
+      targetFps: 'Target Frame Rate',
+      fpsReadout: 'Live FPS',
     },
     tooltips: {
       pattern: 'Geometric wrapping pattern around the body',
@@ -436,6 +516,25 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       none: 'None (Base Mesh Only)',
       corset_band: 'Corset Band',
       skirt_wrap: 'Skirt Wrap',
+    },
+    bodyModes: {
+      vrm_soft: 'VRM 1:1 Subdivided Soft-Tissue (Recommended)',
+      vrm: 'VRM Original Base Mesh',
+      procedural: 'Procedural Parametric Mannequin',
+    },
+    tissueTools: {
+      drag: 'Drag Skin (Shear + Bounce)',
+      poke: 'Poke Skin (Indent + Bulge + Creep)',
+      off: 'Off (Orbit Only)',
+    },
+    tissueViews: {
+      clay: 'Clay + Crease AO / Tint',
+      softness: 'Subcutaneous Softness Map',
+      crease: 'Compression (Red) / Bulge (Cyan)',
+    },
+    targetFpsModes: {
+      '60': '60 FPS (Standard)',
+      '120': '120 FPS (High Refresh)',
     },
     poseKeys: {
       shoulderL: 'L Shoulder Abduct',
