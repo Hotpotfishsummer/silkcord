@@ -28,6 +28,24 @@ export interface WrapSpec {
   from: number;
   to: number;
   /**
+   * Per-turn axial centre positions (fractions of part length), one entry per
+   * turn — single-part helix only. When present and its length matches the
+   * (integer) turn count, turn k is centred at turnPos[k] instead of the even
+   * from..to interpolation; the span endpoints stay at from/to.
+   */
+  turnPos?: number[];
+  /**
+   * Per-turn interference multipliers (1 = spec.interference), one entry per
+   * turn — single-part helix only. Lets one turn bite deeper or sit looser
+   * than the rest; applied to the tight path only, never to the resting path.
+   */
+  turnTight?: number[];
+  /**
+   * Mirror the diagonal passes of the crisscross / hishi patterns, flipping
+   * which diagonal crosses on top first (crossing handedness).
+   */
+  crossFlip?: boolean;
+  /**
    * How much shorter the rope is than the path around the surface, in metres of radius.
    * The rope is created at that shorter length and stretched onto the surface.
    */
@@ -49,6 +67,19 @@ export interface GeneratedWrap {
  * A helix around a body part, in the part's local frame: +Y runs along the axis from the
  * proximal end, so the returned points can be moved with the part by `part.matrix`.
  */
+/** Piecewise-linear sample of anchor values `vs` placed at turn phases `us`. */
+function sampleAnchors(us: number[], vs: number[], u: number): number {
+  if (u <= us[0]) return vs[0];
+  for (let i = 1; i < us.length; i++) {
+    if (u <= us[i]) {
+      const span = us[i] - us[i - 1];
+      const a = span > 1e-9 ? (u - us[i - 1]) / span : 0;
+      return vs[i - 1] + (vs[i] - vs[i - 1]) * a;
+    }
+  }
+  return vs[vs.length - 1];
+}
+
 export function wrapPath(
   part: BodyPart,
   spec: WrapSpec,
@@ -59,11 +90,34 @@ export function wrapPath(
   const totalAngle = spec.turns * Math.PI * 2;
   const points: number[] = [];
 
+  // Per-turn profiles anchor at turn centres (u = k + 0.5, u in turns) with
+  // the span endpoints pinned at from/to (positions) and at the first/last
+  // turn's multiplier (tightness). They apply only to an integer turn count
+  // with a matching array length; anything else falls back to even spacing.
+  const turnsInt = Math.round(spec.turns);
+  const profileOk = (arr?: number[]) =>
+    arr !== undefined && Math.abs(spec.turns - turnsInt) < 1e-6 && turnsInt >= 1 && arr.length === turnsInt;
+  const usePos = profileOk(spec.turnPos);
+  const useTight = offset < 0 && profileOk(spec.turnTight);
+  const anchorU: number[] = [0];
+  for (let k = 0; k < turnsInt; k++) anchorU.push(k + 0.5);
+  anchorU.push(spec.turns);
+  const posAnchors = usePos ? [spec.from, ...spec.turnPos!, spec.to] : null;
+  const tightAnchors = useTight
+    ? [spec.turnTight![0], ...spec.turnTight!, spec.turnTight![turnsInt - 1]]
+    : null;
+
   let angle = 0;
   while (angle <= totalAngle) {
-    const t = spec.from + (spec.to - spec.from) * (angle / totalAngle);
+    const u = angle / (Math.PI * 2);
+    const t = posAnchors
+      ? sampleAnchors(anchorU, posAnchors, u)
+      : spec.from + (spec.to - spec.from) * (angle / totalAngle);
     const surface = radiusAt(part, t) + ropeRadius;
-    const radius = surface + offset;
+    const effOffset = tightAnchors
+      ? offset * THREE.MathUtils.clamp(sampleAnchors(anchorU, tightAnchors, u), 0, 3)
+      : offset;
+    const radius = surface + effOffset;
     points.push(radius * Math.cos(angle), t * part.length, radius * Math.sin(angle));
     angle += segmentLength / Math.max(0.005, surface - spec.interference);
   }
@@ -84,7 +138,7 @@ function localPointsToWorld(part: BodyPart, local: Float32Array): Float32Array {
 }
 
 /** Resamples a 3D polyline into `fixedSteps` (or roughly uniform `segmentLength`) intervals. */
-function resamplePolyline(pts: THREE.Vector3[], segmentLength: number, fixedSteps?: number): Float32Array {
+export function resamplePolyline(pts: THREE.Vector3[], segmentLength: number, fixedSteps?: number): Float32Array {
   if (pts.length < 2) return new Float32Array(0);
   const cumLen = new Float64Array(pts.length);
   for (let i = 1; i < pts.length; i++) {
@@ -121,6 +175,7 @@ function generateCrisscross(
   const restingPts: THREE.Vector3[] = [];
   const tightPts: THREE.Vector3[] = [];
 
+  const flip = spec.crossFlip ? -1 : 1;
   const samplePass = (forward: boolean, radialLayer: number) => {
     const steps = Math.max(24, Math.round((turns * 0.28) / segmentLength));
     for (let s = 0; s <= steps; s++) {
@@ -128,7 +183,7 @@ function generateCrisscross(
       if (!forward && s === 0) continue;
       const u = s / steps;
       const t = forward ? spec.from + (spec.to - spec.from) * u : spec.to + (spec.from - spec.to) * u;
-      const angle = forward ? u * totalAngle : totalAngle * (1 + u);
+      const angle = flip * (forward ? u * totalAngle : totalAngle * (1 + u));
       const baseSurf = radiusAt(part, t) + ropeRadius + radialLayer;
       const rRest = baseSurf + clearance;
       const rTight = Math.max(0.005, baseSurf - spec.interference);
@@ -622,13 +677,14 @@ function generateHishi(
   const restingPts: THREE.Vector3[] = [];
   const tightPts: THREE.Vector3[] = [];
 
+  const flip = spec.crossFlip ? -1 : 1;
   const samplePass = (forward: boolean, layer: number) => {
     const steps = Math.max(48, Math.round((turns * 0.7) / segmentLength));
     for (let s = 0; s <= steps; s++) {
       if (!forward && s === 0) continue;
       const u = s / steps;
       const t = forward ? spec.from + (spec.to - spec.from) * u : spec.to + (spec.from - spec.to) * u;
-      const angle = forward ? u * totalAngle : totalAngle * (1 - u);
+      const angle = flip * (forward ? u * totalAngle : totalAngle * (1 - u));
       const baseR = radiusAt(torso, t) + ropeRadius + layer;
       const rx = baseR * 1.32;
       const rz = baseR * 0.92;

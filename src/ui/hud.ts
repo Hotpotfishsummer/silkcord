@@ -43,6 +43,8 @@ export interface HudHandle {
   ) => void;
   setRomReport: (lines: string[] | null) => void;
   setValidationReport: (lines: string[] | null) => void;
+  /** Phase-2 path-editor mode hint (null hides it). */
+  setEditorHint: (text: string | null) => void;
   destroy: () => void;
 }
 
@@ -258,8 +260,24 @@ export function buildHud(
   validationReport.style.cssText =
     'background:rgba(20,24,32,0.88);color:#e8ecf2;padding:6px 10px;border-radius:8px;font-size:12px;margin-bottom:8px;max-width:320px;white-space:pre-line;line-height:1.5;';
 
-  bottomLeft.append(collisionWarning, knotStatus, romReport, validationReport, legend, toolbar);
+  let editorHintText: string | null = null;
+  const editorHint = document.createElement('div');
+  editorHint.className = 'hidden';
+  editorHint.style.cssText =
+    'background:rgba(146,64,14,0.92);color:#fff;padding:6px 10px;border-radius:8px;font-size:12px;margin-bottom:8px;max-width:320px;white-space:pre-line;line-height:1.5;';
+
+  bottomLeft.append(collisionWarning, knotStatus, romReport, validationReport, editorHint, legend, toolbar);
   document.body.append(topLeft, bottomLeft);
+
+  function renderEditorHint(): void {
+    if (editorHintText) {
+      editorHint.classList.remove('hidden');
+      editorHint.textContent = editorHintText;
+    } else {
+      editorHint.classList.add('hidden');
+      editorHint.textContent = '';
+    }
+  }
 
   function renderValidationReport(): void {
     if (validationLines && validationLines.length > 0) {
@@ -387,6 +405,10 @@ export function buildHud(
     setValidationReport(lines: string[] | null) {
       validationLines = lines;
       renderValidationReport();
+    },
+    setEditorHint(text: string | null) {
+      editorHintText = text;
+      renderEditorHint();
     },
     destroy() {
       topLeft.remove();

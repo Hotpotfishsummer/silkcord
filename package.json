@@ -28,7 +28,9 @@
     "poe:validate": "tsx tools/validate.ts",
     "poe:soft-tissue": "tsx tools/soft-tissue.ts",
     "poe:knot-app": "tsx tools/knot-app.ts",
-    "poe:perf": "tsx tools/perf.ts"
+    "poe:perf": "tsx tools/perf.ts",
+    "poe:params": "tsx tools/params.ts",
+    "poe:path-editor": "tsx tools/path-editor.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "0.21.0",

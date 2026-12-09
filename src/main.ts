@@ -34,6 +34,8 @@ import { buildPanel, type Settings } from './ui/panel';
 import { applyShowcasePreset, buildHud } from './ui/hud';
 import { getInitialLang, MESSAGES, saveLang, type Lang } from './ui/i18n';
 import { createJointControls } from './ui/jointControls';
+import { clonePath, decomposePreset, generatePathWrap, spanOpts, type RopePath } from './sim/path';
+import { createPathEditor } from './ui/pathEditor';
 import { createTissueControls } from './ui/tissueControls';
 import './ui/styles.css';
 
@@ -184,6 +186,9 @@ const settings: Settings = {
   from: 0.2,
   to: 0.8,
   interference: 0.002,
+  turnPos: [],
+  turnTight: [],
+  crossFlip: false,
   ropeRadius: 0.005,
   clothPreset: 'none',
   tightness: 0.9,
@@ -210,6 +215,18 @@ const settings: Settings = {
     : `${gpuCaps.webgl2 ? 'WebGL2' : 'WebGL'} GPU Shader · ${gpuCaps.webglRenderer}`,
   targetFps: vrmGpuAccel ? '120' : '60',
   fpsReadout: '-- fps',
+  pathEditorOn: false,
+  pathAddMode: false,
+  customPathName: '',
+  pathNameField: '',
+  nodePartLabel: '',
+  nodeT: 0,
+  nodeThetaDeg: 0,
+  nodeLift: 0,
+  nodeTight: 1,
+  spanSlack: 1.05,
+  spanTie: false,
+  spanCinch: 1,
 };
 
 interface RopeEntry {
@@ -217,11 +234,21 @@ interface RopeEntry {
   tube: RopeTube;
   /** Decaying window peak of the robust (top-3 mean) contact pressure, Pa. */
   peakEma?: number;
+  /** Set when this rope was built from a user RopePath (phase-2 editor). */
+  path?: RopePath;
+  /** Tie ids this entry registered (span ties), removed when it is rebuilt. */
+  tieIds?: string[];
+  /** True while the path editor owns this entry: stepping is paused. */
+  editing?: boolean;
 }
 
 const entries: RopeEntry[] = [];
 /** Active rope ties constraining the pose (e.g. the double column tie of a figure-8 wrist binding). */
 let activeTies: Tie[] = [];
+/** Phase-2 path editor state: the entry being edited (its rope is paused). */
+let editEntry: RopeEntry | null = null;
+let pathEditorOn = false;
+let pathEntrySeq = 0;
 let cloth: Cloth | null = null;
 let clothView: ClothView | null = null;
 
@@ -275,7 +302,7 @@ function applyBodyMode(): void {
   const isSoft = isVrmSoft || isProc;
   tissueControls.setSim(activeSoftTissue());
   tissueControls.setEnabled(isSoft);
-  jointControls.setVisible(!isProc && settings.showJointHandles);
+  jointControls.setVisible(!isProc && settings.showJointHandles && !pathEditorOn);
 
   if (isVrmSoft) {
     vrmSubdiv.skinToWorld(vrmPosedPos, vrmPosedNorm);
@@ -304,7 +331,7 @@ function syncDisplay(): void {
   ropeMaterial.color.setHex(settings.showTension || settings.showPressure ? 0xffffff : 0xb08a5a);
   hud.setTensionVisible(settings.showTension);
   hud.setPressureVisible(settings.showPressure);
-  jointControls.setVisible(settings.bodyMode === 'vrm' && settings.showJointHandles);
+  jointControls.setVisible(settings.bodyMode === 'vrm' && settings.showJointHandles && !pathEditorOn);
 }
 
 function clearRopes(): void {
@@ -315,10 +342,33 @@ function clearRopes(): void {
   }
   entries.length = 0;
   activeTies = [];
+  if (editEntry) {
+    // The edited rope is gone: detach the editor (its mode flag is reset by
+    // setPathEditor so joint handles come back consistently).
+    editEntry = null;
+    setPathEditor(false);
+  }
 }
 
 function addRope(): void {
   if (settings.bodyMode !== 'procedural') applyPatternContext(false);
+  // Keep the per-turn arrays in sync with the effective turn count (a pattern
+  // context may have just changed it): positions re-space evenly, tightness
+  // values survive by index. The panel does the same on turns changes; this
+  // is the safety net for pattern-driven changes.
+  if (settings.turnPos.length > 0 || settings.turnTight.length > 0) {
+    const n = Math.max(1, Math.round(settings.turns));
+    if (settings.turnPos.length !== n) {
+      settings.turnPos = Array.from(
+        { length: n },
+        (_, k) => settings.from + (settings.to - settings.from) * ((k + 0.5) / n),
+      );
+    }
+    if (settings.turnTight.length !== n) {
+      const prev = settings.turnTight;
+      settings.turnTight = Array.from({ length: n }, (_, k) => prev[k] ?? 1);
+    }
+  }
   const isLargeTorso = settings.pattern === 'torso_harness' || settings.pattern === 'arms_torso';
   const rope = new Rope(activeCollider(), activeParts(), settings, {
     radius: settings.ropeRadius,
@@ -410,6 +460,122 @@ function rebuild(): void {
   addRope();
 }
 
+// ---------------------------------------------------------------------------
+// Phase-2 user rope paths
+// ---------------------------------------------------------------------------
+
+/** Builds (or rebuilds, when `existing` is given) the rope for a user path. */
+function buildPathRope(pathData: RopePath, existing?: RopeEntry): RopeEntry {
+  if (existing) {
+    // Dispose first: span ties are re-registered below under the same ids,
+    // so the old ones must be gone before the new ones are pushed.
+    existing.rope.dispose();
+    existing.tube.dispose();
+    scene.remove(existing.tube.mesh);
+    if (existing.tieIds) {
+      const old = existing.tieIds;
+      activeTies = activeTies.filter((t) => !old.includes(t.id));
+    }
+  }
+  const generated = generatePathWrap(activeParts(), pathData, settings.ropeRadius, 0.01);
+  const rope = new Rope(activeCollider(), activeParts(), {
+    part: pathData.nodes[0].part,
+    pattern: 'helix',
+    turns: 1,
+    from: 0,
+    to: 1,
+    interference: pathData.interference,
+    knot: pathData.knot ?? 'none',
+  }, {
+    radius: settings.ropeRadius,
+    segmentLength: 0.01,
+    friction: settings.friction,
+    skinCompliance: settings.skinSoftness * 1e-4,
+    tightness: settings.tightness,
+    cinchDuration: 0.6,
+    particleMass: 0.002,
+    bindAnchors: true,
+    preGenerated: generated,
+  });
+  const tube = new RopeTube(rope.particleCount, rope.radius, ropeMaterial);
+  scene.add(tube.mesh);
+
+  // Span ties: a cross-part segment with tie=true becomes a pose-level
+  // max-distance constraint between the endpoint parts (anchored at the
+  // nodes' axial fractions, limit measured in the current pose).
+  const entryId = existing ? (existing.tieIds?.[0]?.split(':')[1] ?? String(++pathEntrySeq)) : String(++pathEntrySeq);
+  const tieIds: string[] = [];
+  for (let i = 0; i < pathData.nodes.length - 1; i++) {
+    const a = pathData.nodes[i];
+    const b = pathData.nodes[i + 1];
+    if (a.part === b.part) continue;
+    const opts = spanOpts(pathData, i);
+    if (!opts.tie) continue;
+    const id = `pathspan:${entryId}:${i}`;
+    activeTies.push(makeTie(body.parts, id, a.part, a.t, b.part, b.t, opts.cinch));
+    tieIds.push(id);
+  }
+
+  if (existing) {
+    existing.rope = rope;
+    existing.tube = tube;
+    existing.path = clonePath(pathData);
+    existing.tieIds = tieIds;
+    existing.peakEma = undefined;
+    tube.mesh.visible = !existing.editing;
+    return existing;
+  }
+  const entry: RopeEntry = { rope, tube, path: clonePath(pathData), tieIds };
+  entries.push(entry);
+  return entry;
+}
+
+function starterPath(): RopePath {
+  const part = settings.part;
+  return {
+    version: 1,
+    name: MESSAGES[currentLang].pathEditor.newPathName,
+    interference: settings.interference ?? 0.002,
+    knot: 'none',
+    nodes: [
+      { part, t: settings.from, theta: 0, lift: 0, tight: 1 },
+      { part, t: (settings.from + settings.to) / 2, theta: Math.PI * 2, lift: 0, tight: 1 },
+      { part, t: settings.to, theta: Math.PI * 4, lift: 0, tight: 1 },
+    ],
+  };
+}
+
+function editorHintText(name: string): string {
+  return MESSAGES[currentLang].pathEditor.hint.replace('{name}', name);
+}
+
+function setPathEditor(on: boolean): void {
+  pathEditorOn = on;
+  settings.pathEditorOn = on;
+  if (on) {
+    editEntry = [...entries].reverse().find((e) => e.path) ?? null;
+    if (!editEntry) editEntry = buildPathRope(starterPath());
+    editEntry.editing = true;
+    editEntry.tube.mesh.visible = false;
+    pathEditor.setPath(editEntry.path!);
+    pathEditor.setAddMode(settings.pathAddMode);
+    pathEditor.setVisible(true);
+    jointControls.setVisible(false);
+    hud.setEditorHint(editorHintText(editEntry.path!.name));
+  } else {
+    if (editEntry) {
+      editEntry.editing = false;
+      editEntry.tube.mesh.visible = true;
+    }
+    editEntry = null;
+    pathEditor.setVisible(false);
+    pathEditor.setPath(null);
+    jointControls.setVisible(settings.bodyMode === 'vrm' && settings.showJointHandles);
+    hud.setEditorHint(null);
+  }
+  panel.updateDisplay();
+}
+
 const initialLang = getInitialLang();
 let currentLang: Lang = initialLang;
 
@@ -467,6 +633,44 @@ const panel = buildPanel(
     onAddRope: () => {
       hud.setActivePreset(null);
       addRope();
+    },
+    onNewCustomPath: () => {
+      hud.setActivePreset(null);
+      buildPathRope(starterPath());
+      setPathEditor(true);
+    },
+    onBuildCustomPath: (pathData) => {
+      hud.setActivePreset(null);
+      buildPathRope(clonePath(pathData));
+    },
+    onDecomposeCopy: () => {
+      hud.setActivePreset(null);
+      try {
+        const copy = decomposePreset(activeParts(), settings, settings.ropeRadius, 0.01);
+        copy.name = `${MESSAGES[currentLang].patterns[settings.pattern] ?? settings.pattern} ${MESSAGES[currentLang].pathEditor.copySuffix}`;
+        panel.addCustomPath(copy);
+        buildPathRope(copy);
+        setPathEditor(true);
+      } catch {
+        // Bundle / figure-8 patterns cannot be decomposed into a path.
+      }
+    },
+    onTogglePathEditor: (on) => setPathEditor(on),
+    onPathAddMode: (on) => pathEditor.setAddMode(on),
+    onPathUndo: () => pathEditor.undo(),
+    onPathRedo: () => pathEditor.redo(),
+    onPathDeleteNode: () => pathEditor.deleteSelectedNode(),
+    onPathInsertMidpoint: () => pathEditor.insertMidpoint(),
+    onPathAddTurn: () => pathEditor.addTurn(),
+    onPathReverseSegment: () => pathEditor.reverseSegment(),
+    onPathNodeEdit: (props) => pathEditor.setSelectedNode(props),
+    onPathSpanEdit: (props) => pathEditor.setSelectedSpan(props),
+    onPathSaveRequest: () => {
+      const current = pathEditor.getPath();
+      if (current) {
+        if (settings.pathNameField.trim()) current.name = settings.pathNameField.trim();
+        panel.addCustomPath(current);
+      }
     },
     onClearRopes: () => {
       hud.setActivePreset(null);
@@ -595,6 +799,7 @@ const hud = buildHud(initialLang, settings.showTension, {
     hud.setLang(nextLang);
     panel.setLang(nextLang);
     jointControls.setLang(nextLang);
+    if (pathEditorOn && editEntry?.path) hud.setEditorHint(editorHintText(editEntry.path.name));
   },
   onSelectPreset: (preset) => {
     applyShowcasePreset(settings, preset);
@@ -641,6 +846,23 @@ const jointControls = createJointControls({
     hud.setActivePreset(null);
     panel.updateDisplay();
   },
+});
+
+const pathEditor = createPathEditor({
+  scene,
+  camera,
+  domElement: renderer.domElement,
+  orbitControls: controls,
+  getParts: () => activeParts(),
+  getRaycastTargets: () => [body.root],
+  getRopeRadius: () => settings.ropeRadius,
+  onCommit: (pathData) => {
+    if (editEntry) buildPathRope(pathData, editEntry);
+  },
+  onSelectionChange: (sel) => {
+    panel.setEditorSelection(sel, pathEditor.getPath());
+  },
+  initialLang,
 });
 
 body.setPose(settings.pose);
@@ -768,7 +990,9 @@ function frame(): void {
       body.setPose(applied);
       body.update();
     }
-    for (const { rope } of entries) rope.step(stepDt);
+    for (const entry of entries) {
+      if (!entry.editing) entry.rope.step(stepDt);
+    }
     if (cloth) {
       cloth.step(stepDt);
       if (entries.length > 0) {
@@ -836,6 +1060,7 @@ function frame(): void {
   }
   controls.update();
   jointControls.update();
+  pathEditor.update();
   renderer.render(scene, camera);
 
   requestAnimationFrame(frame);

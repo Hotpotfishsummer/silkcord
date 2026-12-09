@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { radiusAt, type BodyPart } from '../body/types';
 import { BodyContactCollider } from './capsuleContact';
 import type { BodyCollider, ContactHit } from './collider';
-import { generateWrap, type WrapSpec } from './wrap';
+import { generateWrap, type GeneratedWrap, type WrapSpec } from './wrap';
 
 export interface RopeOptions {
   radius: number;
@@ -43,6 +43,13 @@ export interface RopeOptions {
    * budget. Also enables capsule fallback ejection for buried particles.
    */
   bindAnchors?: boolean;
+  /**
+   * A pre-generated wrap (e.g. from a user RopePath via generatePathWrap).
+   * When set, the constructor skips generateWrap AND the conform snap:
+   * particles keep their authored positions, like knot-core particles —
+   * bind anchors and contact settle them onto the real surface.
+   */
+  preGenerated?: GeneratedWrap;
   /** XPBD compliance of the bind tether (m/N). */
   bindCompliance?: number;
   /** Free play around the bound position before the tether engages (m). */
@@ -83,7 +90,7 @@ export class Rope {
   readonly particleCount: number;
 
   private readonly collider: BodyCollider;
-  private readonly options: Required<RopeOptions>;
+  private readonly options: Required<Omit<RopeOptions, 'preGenerated'>> & Pick<RopeOptions, 'preGenerated'>;
 
   private readonly pos: Float32Array;
   private readonly prevPos: Float32Array;
@@ -215,9 +222,10 @@ export class Rope {
       bindCompliance: options.bindCompliance ?? DEFAULT_ROPE.bindCompliance!,
       bindDeadzone: options.bindDeadzone ?? DEFAULT_ROPE.bindDeadzone!,
       knotFriction: options.knotFriction ?? (options.friction ?? DEFAULT_ROPE.friction!) * 1.25,
+      preGenerated: options.preGenerated,
     };
 
-    const generated = generateWrap(parts, spec, options.radius, options.segmentLength, START_CLEARANCE);
+    const generated = options.preGenerated ?? generateWrap(parts, spec, options.radius, options.segmentLength, START_CLEARANCE);
     const n = generated.restingWorld.length / 3;
     this.particleCount = n;
 
@@ -307,7 +315,13 @@ export class Rope {
       // snap would pull the tuck out of the surface, and recomputing the
       // tight spot from the mesh's closest point mangles the template
       // (its tight points sit inside the surface by design).
-      if (generated.knot && i >= generated.knot.coreStart && i <= generated.knot.coreEnd) {
+      // Pre-generated wraps (user paths) keep ALL authored positions for
+      // the same reason — and because a span point near the body must not
+      // be snapped onto the surface it bridges over.
+      if (
+        options.preGenerated ||
+        (generated.knot && i >= generated.knot.coreStart && i <= generated.knot.coreEnd)
+      ) {
         tightWorld[i * 3] = generated.tightWorld[i * 3];
         tightWorld[i * 3 + 1] = generated.tightWorld[i * 3 + 1];
         tightWorld[i * 3 + 2] = generated.tightWorld[i * 3 + 2];

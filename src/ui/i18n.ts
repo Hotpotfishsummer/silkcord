@@ -59,6 +59,10 @@ export interface I18nMessages {
     physics: string;
     pose: string;
     softTissue: string;
+    perTurn: string;
+    pathEdit: string;
+    nodeInspector: string;
+    spanInspector: string;
   };
   labels: {
     pattern: string;
@@ -68,6 +72,12 @@ export interface I18nMessages {
     from: string;
     to: string;
     interference: string;
+    crossFlip: string;
+    turnPos: string;
+    turnTight: string;
+    enablePerTurn: string;
+    resetPerTurn: string;
+    disablePerTurn: string;
     ropeRadius: string;
     rebuild: string;
     addRope: string;
@@ -103,6 +113,31 @@ export interface I18nMessages {
     gpuStatus: string;
     targetFps: string;
     fpsReadout: string;
+    pathEditorOn: string;
+    pathAddMode: string;
+    newPath: string;
+    customPath: string;
+    buildCustom: string;
+    decomposeCopy: string;
+    deleteCustom: string;
+    exportPath: string;
+    importPath: string;
+    pathName: string;
+    saveToLibrary: string;
+    nodePart: string;
+    nodeT: string;
+    nodeTheta: string;
+    nodeLift: string;
+    nodeTight: string;
+    deleteNode: string;
+    insertMidpoint: string;
+    addTurn: string;
+    reverseSegment: string;
+    spanSlack: string;
+    spanTie: string;
+    spanCinch: string;
+    pathUndo: string;
+    pathRedo: string;
   };
   tooltips: {
     pattern: string;
@@ -112,6 +147,8 @@ export interface I18nMessages {
     from: string;
     to: string;
     interference: string;
+    crossFlip: string;
+    perTurn: string;
     ropeRadius: string;
     tightness: string;
     friction: string;
@@ -119,6 +156,13 @@ export interface I18nMessages {
     showTension: string;
     showPressure: string;
     showJointHandles: string;
+    pathEditor: string;
+    decomposeCopy: string;
+  };
+  pathEditor: {
+    hint: string;
+    newPathName: string;
+    copySuffix: string;
   };
   patterns: Record<string, string>;
   knots: Record<string, string>;
@@ -196,6 +240,10 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       physics: '物理参数（实时生效）',
       pose: '人体姿态调整',
       softTissue: '软组织实验体（代码生成躯干）',
+      perTurn: '逐圈调节（仅单部位螺旋）',
+      pathEdit: '路径编辑（自定义绑法）',
+      nodeInspector: '当前节点',
+      spanInspector: '当前段（跨部位）',
     },
     labels: {
       pattern: '缠绕模式',
@@ -205,6 +253,12 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       from: '起始位置',
       to: '结束位置',
       interference: '预紧过盈量',
+      crossFlip: '交叉方向翻转',
+      turnPos: '第 %d 圈位置',
+      turnTight: '第 %d 圈松紧',
+      enablePerTurn: '启用逐圈调节',
+      resetPerTurn: '重置为等距等紧',
+      disablePerTurn: '关闭逐圈调节',
       ropeRadius: '绳索半径',
       rebuild: '重建绳索',
       addRope: '追加一条绳索 (多部位叠加)',
@@ -240,6 +294,31 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       gpuStatus: '当前 GPU 后端',
       targetFps: '目标帧率 / 物理频率',
       fpsReadout: '实时帧率',
+      pathEditorOn: '路径编辑模式',
+      pathAddMode: '加点模式',
+      newPath: '新建路径',
+      customPath: '自定义绑法库',
+      buildCustom: '添加到场景',
+      decomposeCopy: '当前预设转编辑副本',
+      deleteCustom: '删除所选绑法',
+      exportPath: '导出所选 (.json)',
+      importPath: '导入绑法 (.json)',
+      pathName: '保存名称',
+      saveToLibrary: '保存编辑结果到库',
+      nodePart: '部位',
+      nodeT: '轴向位置 t',
+      nodeTheta: '环绕角 θ (°)',
+      nodeLift: '抬升 lift',
+      nodeTight: '收紧倍率',
+      deleteNode: '删除节点',
+      insertMidpoint: '段中点插点',
+      addTurn: '本段加一圈',
+      reverseSegment: '反转本段绕向',
+      spanSlack: '跨越段松弛',
+      spanTie: '注册连接带',
+      spanCinch: '连接带收紧',
+      pathUndo: '撤销',
+      pathRedo: '重做',
     },
     tooltips: {
       pattern: '选择绳索的缠绕几何路径',
@@ -249,6 +328,8 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       from: '沿骨骼轴向的起始比例 (0~0.9)',
       to: '沿骨骼轴向的结束比例 (0.1~1.0)',
       interference: '绳索初始半径缩减量（米），越大勒得越紧',
+      crossFlip: '镜像交叉缚/龟甲缚的对角走向，翻转交叉处谁在上（仅交叉缚与龟甲缚）',
+      perTurn: '逐圈设置螺旋每圈的轴向位置与松紧倍率（1=全局过盈量）；改圈数/起止后点重置。需重建绳索',
       ropeRadius: '绳索横截面半径（米）',
       tightness: '实时缩放绳索静止长度（<1 更紧，>1 更松）',
       friction: '绳索与皮肤表面的静/动摩擦系数',
@@ -256,6 +337,13 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       showTension: '按每段绳索应变率显示蓝-绿-红张力热力图',
       showPressure: '按每段绳索对身体的接触压力显示蓝-绿-红压力热力图（红色 = 9.8 kPa 以上）',
       showJointHandles: '在 3D 人物关节上显示可拖拽控件，用鼠标直接拖动调整姿势',
+      pathEditor: '手动编辑绳索路径：拖动橙色节点改走向，加点模式下点击身体落点；编辑中的绳暂停模拟',
+      decomposeCopy: '把当前预设（螺旋/交叉/龟甲/真珠等单部位绑法）反解为可编辑的路径副本并存入库',
+    },
+    pathEditor: {
+      hint: '正在编辑：{name}（已暂停模拟）\n拖动橙色节点改路径；加点模式下点击身体落点；长按节点后滚轮微调 t，Alt+滚轮调 θ',
+      newPathName: '自定义路径',
+      copySuffix: '副本',
     },
     patterns: {
       crisscross: '交叉缠绕 (Crisscross)',
@@ -419,6 +507,10 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       physics: 'Physics (live)',
       pose: 'Pose',
       softTissue: 'Soft Tissue Lab (Procedural Torso)',
+      perTurn: 'Per-turn tuning (single-part helix only)',
+      pathEdit: 'Path Editor (Custom Bindings)',
+      nodeInspector: 'Selected Node',
+      spanInspector: 'Selected Span (cross-part)',
     },
     labels: {
       pattern: 'Pattern',
@@ -428,6 +520,12 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       from: 'Start (from)',
       to: 'End (to)',
       interference: 'Interference (m)',
+      crossFlip: 'Flip crossing direction',
+      turnPos: 'Turn %d position',
+      turnTight: 'Turn %d tightness',
+      enablePerTurn: 'Enable per-turn tuning',
+      resetPerTurn: 'Reset to even spacing',
+      disablePerTurn: 'Disable per-turn tuning',
       ropeRadius: 'Rope Radius (m)',
       rebuild: 'Rebuild Rope',
       addRope: 'Add Rope (Multi-Part)',
@@ -463,6 +561,31 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       gpuStatus: 'Active GPU Backend',
       targetFps: 'Target Frame Rate',
       fpsReadout: 'Live FPS',
+      pathEditorOn: 'Path Edit Mode',
+      pathAddMode: 'Add-Point Mode',
+      newPath: 'New Path',
+      customPath: 'Custom Binding Library',
+      buildCustom: 'Add to Scene',
+      decomposeCopy: 'Edit a Copy of Current Preset',
+      deleteCustom: 'Delete Selected Binding',
+      exportPath: 'Export Selected (.json)',
+      importPath: 'Import Binding (.json)',
+      pathName: 'Save Name',
+      saveToLibrary: 'Save Edited Path to Library',
+      nodePart: 'Part',
+      nodeT: 'Axial position t',
+      nodeTheta: 'Wrap angle θ (°)',
+      nodeLift: 'Lift',
+      nodeTight: 'Tightness ×',
+      deleteNode: 'Delete Node',
+      insertMidpoint: 'Insert Midpoint',
+      addTurn: 'Add a Turn Here',
+      reverseSegment: 'Reverse Segment Winding',
+      spanSlack: 'Span slack',
+      spanTie: 'Register Tie',
+      spanCinch: 'Tie cinch',
+      pathUndo: 'Undo',
+      pathRedo: 'Redo',
     },
     tooltips: {
       pattern: 'Geometric wrapping pattern around the body',
@@ -472,6 +595,8 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       from: 'Normalized start position along segment (0–0.9)',
       to: 'Normalized end position along segment (0.1–1.0)',
       interference: 'Radial pre-tension offset in meters',
+      crossFlip: 'Mirror the diagonals of crisscross / hishi, flipping which strand crosses on top (those two patterns only)',
+      perTurn: 'Per-turn axial position and tightness multiplier for the helix (1 = global interference). Reset after changing turns or span. Requires rebuild',
       ropeRadius: 'Cross-sectional rope radius in meters',
       tightness: 'Live rest-length multiplier (<1 tighter, >1 looser)',
       friction: 'Surface friction between rope and skin',
@@ -479,6 +604,13 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       showTension: 'Color rope segments by strain (blue → green → red)',
       showPressure: 'Color rope segments by contact pressure on the body (red = 9.8 kPa and above)',
       showJointHandles: 'Show draggable 3D joint handles on the character for direct posing',
+      pathEditor: 'Edit a rope path by hand: drag the orange nodes, or click the body in add-point mode. The rope being edited is paused',
+      decomposeCopy: 'Decompose the current preset (single-part patterns: helix, crisscross, hishi, shinju…) into an editable path copy and save it to the library',
+    },
+    pathEditor: {
+      hint: 'Editing: {name} (simulation paused)\nDrag the orange nodes to reshape; in add-point mode, click the body to drop a point; long-press a node, then wheel = t, Alt+wheel = θ',
+      newPathName: 'Custom path',
+      copySuffix: 'copy',
     },
     patterns: {
       crisscross: 'Crisscross',
