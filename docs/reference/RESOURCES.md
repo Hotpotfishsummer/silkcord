@@ -1,0 +1,85 @@
+# 外部资源索引（带批注）
+
+2026-12-09 整理。来源：一份通用 AI 推荐清单经逐项核对后的有用子集，加上
+silkcord 前几轮调研已验证的项目。每条注明「对我们有什么用 / 对应哪个模块」，
+已评估不采用的集中在文末，避免重复评估。
+
+## 一、绳艺知识与安全（价值最高，直接喂验证层）
+
+### Animated Knots by Grog — https://www.animatedknots.com/
+- 逐帧动画拆解数百种绳结，含方结（Square Knot)、8 字结、双半结、套索结等，
+  每结有明确的穿绕顺序与收尾方式。
+- **对我们**：`src/sim/knots.ts` 模板编结数据的第一来源。待办的方结/外科结
+  （granny）模板与 reef-vs-granny 验收测试，按它的步骤定交叉次序与手性。
+
+### TheDuchy — https://theduchy.com
+- 2000 年至今的绳艺教学站，200+ 图文/视频教程：单柱缚、双柱缚、蛙缚、
+  胸缚、龟甲缚（Hishi Karada）等，结构讲解与安全提示并重，部分免费。
+- **对我们**:`src/sim/patterns.ts` 绑法结构的对照校准（圈数、茎干走向、
+  收尾位置）；其安全条目可交叉核对我们的姿势与收紧默认值。
+
+### Shibari Study — https://shibaristudy.com
+- 订阅制系统课程（1200+ 教程），含悬吊力学与神经压迫安全课。
+- **对我们**：悬吊暂不在范围内；其神经安全内容是**风险区图谱**的资料来源
+  之一（见下条）。只取安全/力学部分即可，不必整体订阅。
+
+### r/shibari Wiki — https://www.reddit.com/r/shibari/wiki/index
+- 社区整理的免费入门与安全资料，含神经安全图解（nerve diagrams）。
+- **对我们**：风险区图谱的解剖输入 — 桡神经（上臂外侧螺旋沟）、腓总神经
+  （腓骨头）、尺神经（肘内侧）等易压迫点位，需要映射到身体 UV/部位坐标，
+  与压力分级（`src/sim/pressure.ts`）合成「部位 × 压力 × 时长」的风险输出。
+  这是验证报告从服装压力文献外推升级到绳艺专门数据的关键一步。
+
+## 二、开发参考（已验证，按需查）
+
+### GarmentCode — https://github.com/maria-korosteleva/GarmentCode
+- 参数化服装版型 DSL + 数据集。做衣服层版型来源的第一参考。
+  详见 `filament/CLOTHING-NOTES.md` 的预设制思路。
+
+### PositionBasedDynamics — https://github.com/InteractiveComputerGraphics/PositionBasedDynamics
+- PBD/XPBD 规范实现（C++/pyPBD, MIT）：布料、Cosserat 杆、SDF 碰撞、
+  长程附着（LRA）。我们手写约束遇到疑难时对照它的公式与参数。
+
+### MuJoCo — https://github.com/google-deepmind/mujoco
+- `src/sim/ties.ts` 的连接带语义（单边最大距离 tendon）即源于此；
+  查 tendon/equality 文档比查二手文章可靠。
+
+### three-mesh-bvh — https://github.com/gkjohnson/three-mesh-bvh
+- 我们的碰撞核心依赖（v0.10.0 在用）。BVH refit / closestPointToPoint
+  的行为边界以它的 issue 区为准。
+
+### Newton — https://developer.nvidia.com/blog/newton-adds-contact-rich-manipulation-and-locomotion-capabilities-for-industrial-robotics
+- Warp GPU 物理（XPBD/VBD 多求解器）。若将来走 WebGPU 路线时的架构参考，
+  现在只登记，不投入。
+
+### Filament（织物实验室）— https://play.liyue.io/filament/
+- 同目录 `filament/` 下有完整静态分析与原始快照：贴身衣服手感与材质
+  表达的产品级参照。
+
+## 三、人体模型与动作（中期储备）
+
+### MakeHuman / MPFB — http://www.makehumancommunity.org
+- 参数化人体生成（开源）。将来验证「不同体型 × 同一绑法」时用它批量
+  生成身体，替代目前单个 VRM 的泛化不足。
+
+### SMPL / SMPL-X — https://smpl-x.is.tue.mpg.de
+- 学界标准参数化人体。**注意许可**：研究免费、商用需授权，不是 OSI
+  开源。只作数据/姿态分布参考，不直接进产品。
+
+### Mixamo — https://www.mixamo.com
+- 自动绑骨 + 动作库。将来做动态验证（姿势转换、挣扎）时取动作片段
+  驱动身体，替代手编 slew 曲线。
+
+### Blender — https://www.blender.org
+- 离线工具：布料/软体模拟 + Shrinkwrap。用途是离线编绳结模板与衣服
+  版型、做对照渲染，不进运行时。
+
+## 四、已评估不采用（附理由，勿重复评估）
+
+| 资源 | 结论 |
+|---|---|
+| Ammo.js / Bullet SoftBody | 绳索软体不稳定且慢，勒紧验证不如自研 XPBD |
+| Verlet-js | 玩具级，主要 2D，规模与功能远低于现有求解器 |
+| Rapier（作主求解器） | 仅刚体关节，无绳/布求解；现只用于 placeholder 与验证脚本 |
+| PoseMy.Art / JustSketchMe / MagicPoser | 绘画摆姿工具，与本应用功能重叠，仅可作 UI 参考 |
+| Three.js 官方 cloth 示例 | Verlet 基线示例，我们的布料已远超其规模 |
