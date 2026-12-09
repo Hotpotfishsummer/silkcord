@@ -1,8 +1,8 @@
 # Filament（play.liyue.io/filament）静态分析
 
 > 参考资料：原站 https://play.liyue.io/filament/ ，作者 @liyue_ai。
-> 2026-12-09 下载其公开页面做静态分析，本文件是分析笔记（非原站代码）。
-> 原始单文件快照只保留在本地研究目录，不随仓库分发。
+> 2026-12-09 下载其公开页面做静态分析。原始单文件快照及拆分源码在
+> 同目录 `raw/` 下，仅作内部参考、不对外分发（仓库后续转 private）。
 > 对 silkcord 贴身衣服层的落地笔记见同目录 `CLOTHING-NOTES.md`。
 
 整站只有一个 `index.html`（1,633,693 字节），零外部资源引用
