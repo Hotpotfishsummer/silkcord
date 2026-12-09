@@ -173,6 +173,9 @@ export class Rope {
   private readonly kLocal: Float32Array;
   private readonly kGuide: Float32Array;
   private kGuideActive = false;
+  private guideElapsed = 0;
+  /** Steps remaining in the post-guide-release settle window (core velocities extra-damped). */
+  private knotSettle = 0;
 
   private readonly hit: ContactHit = { distance: 0, nx: 0, ny: 0, nz: 0, vx: 0, vy: 0, vz: 0 };
 
@@ -396,12 +399,10 @@ export class Rope {
       const wp = new THREE.Vector3();
       const inv = new THREE.Matrix4();
       for (let i = 0; i < n; i++) {
-        // Knot core particles are NOT bind-anchored: the knot must hold
-        // (or slip) by its own structure, not by being glued to the part.
-        if (generated.knot && i >= generated.knot.coreStart && i <= generated.knot.coreEnd) continue;
         wp.set(tightWorld[i * 3], tightWorld[i * 3 + 1], tightWorld[i * 3 + 2]);
         let best = 0.02;
         let bestPart = -1;
+        let bestSigned = 0;
         for (let pi = 0; pi < this.bindParts.length; pi++) {
           const part = this.bindParts[pi];
           const e = part.matrix.elements;
@@ -421,13 +422,27 @@ export class Rope {
           const cy = e[13] + ay * t * part.length;
           const cz = e[14] + az * t * part.length;
           const axisDist = Math.hypot(wp.x - cx, wp.y - cy, wp.z - cz);
-          const surf = Math.abs(axisDist - radiusAt(part, t));
+          const signed = axisDist - radiusAt(part, t);
+          const surf = Math.abs(signed);
           if (surf < best) {
             best = surf;
             bestPart = pi;
+            bestSigned = signed;
           }
         }
-        if (bestPart >= 0) {
+        // Knot core particles ARE bind-anchored like the rest of the
+        // wrap: the pair constraints hold the knot's internal topology
+        // but not its position, and an unanchored core migrates ~2cm
+        // down the tapered part under gravity + cinch once the forming
+        // guide fades (the visible "knot pops open and scatters").
+        // Anchors hold position with the usual 3mm deadzone; whether
+        // the knot itself locks or slips is still decided by its pairs.
+        // Exception: buried tuck particles (authored centre below the
+        // capsule surface) stay unanchored — an anchor would hold them
+        // inside the flesh against body contact.
+        const inKnotCore =
+          generated.knot && i >= generated.knot.coreStart && i <= generated.knot.coreEnd;
+        if (bestPart >= 0 && !(inKnotCore && bestSigned < -0.5 * this.options.radius)) {
           inv.copy(this.bindParts[bestPart].matrix).invert();
           const lp = wp.clone().applyMatrix4(inv);
           this.bPart[i] = bestPart;
@@ -508,9 +523,32 @@ export class Rope {
     }
 
     // Knot forming-guide targets (part matrices are constant during a step).
+    // The guide holds the core at its authored spots at full strength
+    // through the cinch, then releases. On the real (mesh) body the
+    // authored spots are off the core's free equilibrium by up to ~2cm
+    // (mesh-vs-capsule deviation, standing-strand migration, gravity
+    // sag), and a bare release discharges that in 1-2 steps — core
+    // particles jumping 20mm+, the visible "knot pops open". Two
+    // companion mechanisms tame the release without touching the
+    // forming itself: the core's bind anchors hold its position on the
+    // part, and for ~0.33s after release each core particle's
+    // per-substep displacement is clamped to 0.3mm (see the clamp after
+    // step 6d), so re-seating takes ~10 steps at <=3mm/step. Where the
+    // authored template IS the equilibrium (the capsule fixture) the
+    // clamp never engages and forming is unchanged. A partial-strength
+    // guide fade and post-release velocity damping were both tried and
+    // rejected: they interfere with the pairs' seating dynamics in the
+    // same window (poe:knots loosening regressed 0.4mm -> 10mm+).
     this.kGuideActive = false;
-    if (this.kPart && this.knotMeta && this.cinchElapsed < this.options.cinchDuration) {
-      this.kGuideActive = true;
+    if (this.kPart && this.knotMeta) {
+      const guideFull = Math.max(this.options.cinchDuration, 0.3);
+      const wasActive = this.guideElapsed < guideFull;
+      this.guideElapsed = Math.min(guideFull, this.guideElapsed + dt);
+      this.kGuideActive = this.guideElapsed < guideFull;
+      if (wasActive && !this.kGuideActive) this.knotSettle = 20;
+    }
+    if (this.knotSettle > 0) this.knotSettle--;
+    if (this.kGuideActive && this.kPart && this.knotMeta) {
       const v = new THREE.Vector3();
       for (let i = this.knotMeta.coreStart; i <= this.knotMeta.coreEnd; i++) {
         v.set(this.kLocal[i * 3], this.kLocal[i * 3 + 1], this.kLocal[i * 3 + 2]).applyMatrix4(this.kPart.matrix);
@@ -537,6 +575,18 @@ export class Rope {
 
     for (let sub = 0; sub < substeps; sub++) {
       const t = (sub + 1) / substeps;
+
+      // Post-guide settle window: snapshot core positions (kGuide is
+      // scratch now — the guide is off) so the clamp after 6d can rate-
+      // limit how far the core re-seats within this substep.
+      if (this.knotSettle > 0 && this.knotMeta && this.hasBind) {
+        for (let i = this.knotMeta.coreStart; i <= this.knotMeta.coreEnd; i++) {
+          const idx = i * 3;
+          this.kGuide[idx] = this.pos[idx];
+          this.kGuide[idx + 1] = this.pos[idx + 1];
+          this.kGuide[idx + 2] = this.pos[idx + 2];
+        }
+      }
 
       // 1. Interpolate pinned endpoints smoothly across substeps.
       for (const p of this.pinned) {
@@ -959,6 +1009,33 @@ export class Rope {
       // so they get the last word inside the core (a body-contact push
       // must not silently shove a strand through its crossing).
       if (this.knotMeta) this.solveKnotPairs();
+
+      // 6e. Post-guide settle clamp: in the window after the forming
+      // guide releases, limit each core particle to 0.3mm of travel per
+      // substep (<=3mm per step) so the core crawls to its free
+      // equilibrium instead of snapping there in one step. Gated on
+      // bind anchors: the clamp is an app-side dressing aid like the
+      // anchors themselves. With anchors off (the poe:knots fixture)
+      // the core's ballistic seating is the knot's intrinsic mechanics
+      // and must not be rate-limited — suppressing it there cost
+      // 0.4mm -> 14.5mm of wrap loosening under extraction.
+      if (this.knotSettle > 0 && this.knotMeta && this.hasBind) {
+        const maxD = 0.0003;
+        for (let i = this.knotMeta.coreStart; i <= this.knotMeta.coreEnd; i++) {
+          if (this.invMass[i] === 0) continue;
+          const idx = i * 3;
+          const dx = this.pos[idx] - this.kGuide[idx];
+          const dy = this.pos[idx + 1] - this.kGuide[idx + 1];
+          const dz = this.pos[idx + 2] - this.kGuide[idx + 2];
+          const d = Math.hypot(dx, dy, dz);
+          if (d > maxD) {
+            const k = maxD / d;
+            this.pos[idx] = this.kGuide[idx] + dx * k;
+            this.pos[idx + 1] = this.kGuide[idx + 1] + dy * k;
+            this.pos[idx + 2] = this.kGuide[idx + 2] + dz * k;
+          }
+        }
+      }
 
       // 7. Derive velocities for next substep.
       const invDt = 1 / dtSub;
