@@ -1,7 +1,30 @@
 import { MESSAGES, type Lang } from './i18n';
 import type { Settings } from './panel';
+import { PATTERN_INFO, patternPose } from '../sim/patterns';
+import type { WrapPattern } from '../sim/wrap';
 
-export type ShowcasePresetId = 'forearmCrisscross' | 'wristsFigure8' | 'thighsFigure8' | 'torsoHelix';
+export type ShowcasePresetId =
+  | 'forearmCrisscross'
+  | 'wristsFigure8'
+  | 'thighsFigure8'
+  | 'torsoHelix'
+  | 'futomomoPreset'
+  | 'shinjuPreset'
+  | 'takatekotePreset'
+  | 'hishiPreset'
+  | 'mermaidPreset'
+  | 'ebiPreset'
+  | 'hogtiePreset';
+
+/** One-click binding buttons map to a pattern; part/pose/params come from PATTERN_INFO. */
+const BINDING_PRESETS: Partial<Record<ShowcasePresetId, WrapPattern>> = {
+  futomomoPreset: 'futomomo',
+  shinjuPreset: 'shinju',
+  takatekotePreset: 'takatekote',
+  hishiPreset: 'hishi',
+  mermaidPreset: 'mermaid',
+  ebiPreset: 'ebi',
+};
 
 export interface HudCallbacks {
   onLangChange: (lang: Lang) => void;
@@ -15,6 +38,11 @@ export interface HudHandle {
   setTensionVisible: (visible: boolean) => void;
   setPressureVisible: (visible: boolean) => void;
   setCollisionWarning: (hit: { a: string; b: string; depthMm: number } | null) => void;
+  setKnotStatus: (
+    report: { kind: string; state: string; maxSlipMm: number; latchedLocking: number; lockingPairs: number } | null,
+  ) => void;
+  setRomReport: (lines: string[] | null) => void;
+  setValidationReport: (lines: string[] | null) => void;
   destroy: () => void;
 }
 
@@ -23,6 +51,13 @@ const PRESET_IDS: ShowcasePresetId[] = [
   'wristsFigure8',
   'thighsFigure8',
   'torsoHelix',
+  'futomomoPreset',
+  'shinjuPreset',
+  'takatekotePreset',
+  'hishiPreset',
+  'mermaidPreset',
+  'ebiPreset',
+  'hogtiePreset',
 ];
 
 export function applyShowcasePreset(settings: Settings, preset: ShowcasePresetId): void {
@@ -30,7 +65,39 @@ export function applyShowcasePreset(settings: Settings, preset: ShowcasePresetId
     settings.pose[key] = 0;
   }
 
+  const bindingPattern = BINDING_PRESETS[preset];
+  if (bindingPattern) {
+    const info = PATTERN_INFO[bindingPattern];
+    settings.pattern = bindingPattern;
+    settings.part = info.fixedPart ?? info.allowedParts?.[0] ?? settings.part;
+    if (info.turns !== undefined) settings.turns = info.turns;
+    if (info.from !== undefined) settings.from = info.from;
+    if (info.to !== undefined) settings.to = info.to;
+    Object.assign(settings.pose, patternPose(info, settings.part));
+    return;
+  }
+
   switch (preset) {
+    case 'hogtiePreset':
+      // Wrists behind the back + shins folded up; main adds the ankle rope.
+      settings.pose.shoulderL = -0.05;
+      settings.pose.shoulderR = -0.05;
+      settings.pose.shoulderL_fwd = -0.5;
+      settings.pose.shoulderR_fwd = -0.5;
+      settings.pose.shoulderL_rot = 0.3;
+      settings.pose.shoulderR_rot = 0.3;
+      settings.pose.elbowL = 2.0;
+      settings.pose.elbowR = 2.0;
+      settings.pose.hipL = 0.25;
+      settings.pose.hipR = 0.25;
+      settings.pose.kneeL = 2.0;
+      settings.pose.kneeR = 2.0;
+      settings.pattern = 'figure8_wrists';
+      settings.part = 'forearmL';
+      settings.turns = 3;
+      settings.from = 0.65;
+      settings.to = 0.92;
+      break;
     case 'forearmCrisscross':
       settings.pose.shoulderL = 0.15;
       settings.pose.shoulderL_fwd = 0.25;
@@ -42,12 +109,14 @@ export function applyShowcasePreset(settings: Settings, preset: ShowcasePresetId
       settings.to = 0.8;
       break;
     case 'wristsFigure8':
-      settings.pose.shoulderL = 0.05;
-      settings.pose.shoulderL_fwd = 0.75;
-      settings.pose.elbowL = 1.15;
-      settings.pose.shoulderR = 0.05;
-      settings.pose.shoulderR_fwd = 0.75;
-      settings.pose.elbowR = 1.15;
+      settings.pose.shoulderL = -0.2;
+      settings.pose.shoulderL_fwd = 0.5;
+      settings.pose.shoulderL_rot = 0.5;
+      settings.pose.elbowL = 2.0;
+      settings.pose.shoulderR = -0.2;
+      settings.pose.shoulderR_fwd = 0.5;
+      settings.pose.shoulderR_rot = 0.5;
+      settings.pose.elbowR = 2.0;
       settings.pattern = 'figure8_wrists';
       settings.part = 'forearmL';
       settings.turns = 3;
@@ -55,8 +124,8 @@ export function applyShowcasePreset(settings: Settings, preset: ShowcasePresetId
       settings.to = 0.92;
       break;
     case 'thighsFigure8':
-      settings.pose.hipL = 0.12;
-      settings.pose.hipR = 0.12;
+      settings.pose.hipL = -0.12;
+      settings.pose.hipR = -0.12;
       settings.pattern = 'figure8_thighs';
       settings.part = 'thighL';
       settings.turns = 3;
@@ -170,8 +239,66 @@ export function buildHud(
   collisionWarning.style.cssText =
     'background:rgba(160,30,30,0.88);color:#fff;padding:6px 10px;border-radius:8px;font-size:12px;margin-bottom:8px;max-width:300px;';
 
-  bottomLeft.append(collisionWarning, legend, toolbar);
+  let knotReport: { kind: string; state: string; maxSlipMm: number; latchedLocking: number; lockingPairs: number } | null =
+    null;
+  const knotStatus = document.createElement('div');
+  knotStatus.className = 'hidden';
+  knotStatus.style.cssText =
+    'color:#fff;padding:6px 10px;border-radius:8px;font-size:12px;margin-bottom:8px;max-width:300px;';
+
+  let romLines: string[] | null = null;
+  const romReport = document.createElement('div');
+  romReport.className = 'hidden';
+  romReport.style.cssText =
+    'background:rgba(20,24,32,0.88);color:#e8ecf2;padding:6px 10px;border-radius:8px;font-size:12px;margin-bottom:8px;max-width:320px;white-space:pre-line;line-height:1.5;';
+
+  let validationLines: string[] | null = null;
+  const validationReport = document.createElement('div');
+  validationReport.className = 'hidden';
+  validationReport.style.cssText =
+    'background:rgba(20,24,32,0.88);color:#e8ecf2;padding:6px 10px;border-radius:8px;font-size:12px;margin-bottom:8px;max-width:320px;white-space:pre-line;line-height:1.5;';
+
+  bottomLeft.append(collisionWarning, knotStatus, romReport, validationReport, legend, toolbar);
   document.body.append(topLeft, bottomLeft);
+
+  function renderValidationReport(): void {
+    if (validationLines && validationLines.length > 0) {
+      validationReport.classList.remove('hidden');
+      validationReport.textContent = `${MESSAGES[lang].reportTitle}\n${validationLines.join('\n')}`;
+    } else {
+      validationReport.classList.add('hidden');
+    }
+  }
+
+  function renderRomReport(): void {
+    if (romLines && romLines.length > 0) {
+      romReport.classList.remove('hidden');
+      romReport.textContent = `${MESSAGES[lang].romTitle}\n${romLines.join('\n')}`;
+    } else {
+      romReport.classList.add('hidden');
+    }
+  }
+
+  function renderKnotStatus(): void {
+    const msg = MESSAGES[lang];
+    if (knotReport) {
+      knotStatus.classList.remove('hidden');
+      const bg =
+        knotReport.state === 'locked'
+          ? 'rgba(24,110,52,0.88)'
+          : knotReport.state === 'slipping'
+            ? 'rgba(160,30,30,0.88)'
+            : 'rgba(150,105,20,0.88)';
+      knotStatus.style.background = bg;
+      const kindName = msg.knots[knotReport.kind] ?? knotReport.kind;
+      const stateName = msg.knotStates[knotReport.state] ?? knotReport.state;
+      knotStatus.textContent =
+        `🪢 ${msg.knotTitle}: ${kindName} · ${stateName} (${knotReport.latchedLocking}/${knotReport.lockingPairs})` +
+        (knotReport.maxSlipMm > 0.05 ? ` · max slip ${knotReport.maxSlipMm.toFixed(1)} mm` : '');
+    } else {
+      knotStatus.classList.add('hidden');
+    }
+  }
 
   function renderCollisionWarning(): void {
     const msg = MESSAGES[lang];
@@ -218,6 +345,9 @@ export function buildHud(
     hintEl.textContent = msg.controlsHint;
     resetCamBtn.textContent = msg.resetCamera;
     renderCollisionWarning();
+    renderKnotStatus();
+    renderRomReport();
+    renderValidationReport();
   }
 
   sync();
@@ -243,6 +373,20 @@ export function buildHud(
     setCollisionWarning(hit: { a: string; b: string; depthMm: number } | null) {
       collisionHit = hit;
       renderCollisionWarning();
+    },
+    setKnotStatus(
+      report: { kind: string; state: string; maxSlipMm: number; latchedLocking: number; lockingPairs: number } | null,
+    ) {
+      knotReport = report;
+      renderKnotStatus();
+    },
+    setRomReport(lines: string[] | null) {
+      romLines = lines;
+      renderRomReport();
+    },
+    setValidationReport(lines: string[] | null) {
+      validationLines = lines;
+      renderValidationReport();
     },
     destroy() {
       topLeft.remove();

@@ -101,10 +101,10 @@ export const DOUBLE_COLUMN_ANKLES = {
 } as const;
 
 /**
- * The full hogtie tie set, limits measured in the current pose: wrist column
- * + ankle column + one connector per side (wrist to same-side ankle). The
- * connectors close the kinematic chain — extending a knee or raising an arm
- * must then pull against the whole loop, not just one joint's own tie.
+ * The full hogtie （驷马缚） tie set, limits measured in the current pose: wrist
+ * column + ankle column + one connector per side (wrist to same-side ankle).
+ * The connectors close the kinematic chain — extending a knee or raising an
+ * arm must then pull against the whole loop, not just one joint's own tie.
  */
 export function hogtieTies(parts: readonly BodyPart[], cinch = 1): Tie[] {
   const specs = [
@@ -112,6 +112,35 @@ export function hogtieTies(parts: readonly BodyPart[], cinch = 1): Tie[] {
     DOUBLE_COLUMN_ANKLES,
     { id: 'hogtie-connector-l', partA: 'forearmL', atA: 0.85, partB: 'shinL', atB: 0.9 },
     { id: 'hogtie-connector-r', partA: 'forearmR', atA: 0.85, partB: 'shinR', atB: 0.9 },
+  ] as const;
+  return specs.map((s) => makeTie(parts, s.id, s.partA, s.atA, s.partB, s.atB, cinch));
+}
+
+/**
+ * Takatekote （高手小手缚） tie set: the wrist column behind the back, plus one
+ * connector per side from the forearm to the chest harness (torso anchor).
+ * The connectors are what gate the shoulders: swinging an arm forward or
+ * down must drag its forearm away from the chest band.
+ */
+export function takatekoteTies(parts: readonly BodyPart[], cinch = 1): Tie[] {
+  const specs = [
+    DOUBLE_COLUMN_WRISTS,
+    { id: 'tk-chest-l', partA: 'forearmL', atA: 0.5, partB: 'torso', atB: 0.8 },
+    { id: 'tk-chest-r', partA: 'forearmR', atA: 0.5, partB: 'torso', atB: 0.8 },
+  ] as const;
+  return specs.map((s) => makeTie(parts, s.id, s.partA, s.atA, s.partB, s.atB, cinch));
+}
+
+/**
+ * Ebi （海老缚 / 虾缚） tie set: ankle column plus one connector per side from
+ * the ankle to the chest harness, holding the seated forward fold — trying
+ * to sit up straight drags the ankles away from the chest.
+ */
+export function ebiTies(parts: readonly BodyPart[], cinch = 1): Tie[] {
+  const specs = [
+    DOUBLE_COLUMN_ANKLES,
+    { id: 'ebi-connector-l', partA: 'shinL', atA: 0.9, partB: 'torso', atB: 0.75 },
+    { id: 'ebi-connector-r', partA: 'shinR', atA: 0.9, partB: 'torso', atB: 0.75 },
   ] as const;
   return specs.map((s) => makeTie(parts, s.id, s.partA, s.atA, s.partB, s.atB, cinch));
 }

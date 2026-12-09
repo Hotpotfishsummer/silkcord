@@ -1,12 +1,14 @@
 import GUI, { type Controller } from 'lil-gui';
 import { JOINT_LIMITS } from '../body/skinnedBody';
 import type { ClothPreset } from '../sim/cloth';
+import type { KnotKind } from '../sim/knots';
 import type { WrapPattern } from '../sim/wrap';
 import { MESSAGES, type Lang } from './i18n';
 
 export interface Settings {
   pose: Record<string, number>;
   pattern: WrapPattern;
+  knot: KnotKind | 'none';
   part: string;
   turns: number;
   from: number;
@@ -23,11 +25,14 @@ export interface Settings {
 }
 
 export interface PanelCallbacks {
+  onPatternChange: () => void;
   onRebuild: () => void;
   onAddRope: () => void;
   onClearRopes: () => void;
   onClothChange: () => void;
   onDemoCorset: () => void;
+  onMeasureRom: () => void;
+  onValidate: () => void;
   onSimParamChange: () => void;
   onDisplayChange: () => void;
 }
@@ -36,6 +41,12 @@ export interface PanelHandle {
   gui: GUI;
   setLang: (lang: Lang) => void;
   updateDisplay: () => void;
+  /**
+   * Restrict the part dropdown for the selected pattern: `allowed` limits
+   * the choices, `fixed` additionally disables the control (single part).
+   * Pass allowed=null to restore the full part list.
+   */
+  setPartConstraints: (allowed: readonly string[] | null, fixed: boolean) => void;
 }
 
 const PATTERNS: WrapPattern[] = [
@@ -48,8 +59,13 @@ const PATTERNS: WrapPattern[] = [
   'arms_torso',
   'futomomo',
   'shinju',
+  'takatekote',
+  'hishi',
+  'mermaid',
+  'ebi',
 ];
 const CLOTH_PRESETS: ClothPreset[] = ['none', 'corset_band', 'skirt_wrap'];
+const KNOTS: (KnotKind | 'none')[] = ['none', 'lark', 'hitch', 'hitch2'];
 
 function setOptionLabels(ctrl: Controller, keys: string[], labels: Record<string, string>): void {
   const opts: Record<string, string> = {};
@@ -68,6 +84,9 @@ export function buildPanel(
 
   const wrap = gui.addFolder(MESSAGES[initialLang].folders.wrap);
   const patternCtrl = wrap.add(settings, 'pattern', PATTERNS);
+  patternCtrl.onChange(() => callbacks.onPatternChange());
+  const knotCtrl = wrap.add(settings, 'knot', KNOTS);
+  knotCtrl.onChange(() => callbacks.onRebuild());
   const partCtrl = wrap.add(settings, 'part', partNames);
   const turnsCtrl = wrap.add(settings, 'turns', 1, 8, 1);
   const fromCtrl = wrap.add(settings, 'from', 0, 0.9, 0.01);
@@ -77,6 +96,8 @@ export function buildPanel(
   const rebuildCtrl = wrap.add({ rebuild: callbacks.onRebuild }, 'rebuild');
   const addRopeCtrl = wrap.add({ addRope: callbacks.onAddRope }, 'addRope');
   const clearRopesCtrl = wrap.add({ clearRopes: callbacks.onClearRopes }, 'clearRopes');
+  const measureRomCtrl = wrap.add({ measureRom: callbacks.onMeasureRom }, 'measureRom');
+  const validateCtrl = wrap.add({ validateReport: callbacks.onValidate }, 'validateReport');
 
   const clothFolder = gui.addFolder(MESSAGES[initialLang].folders.cloth);
   const clothPresetCtrl = clothFolder
@@ -155,6 +176,7 @@ export function buildPanel(
 
   allControllers.push(
     patternCtrl,
+    knotCtrl,
     partCtrl,
     turnsCtrl,
     fromCtrl,
@@ -169,7 +191,12 @@ export function buildPanel(
     pressureCtrl,
   );
 
+  let currentLang: Lang = initialLang;
+  let partAllowed: readonly string[] | null = null;
+  let partFixed = false;
+
   const setLang = (lang: Lang) => {
+    currentLang = lang;
     const msg = MESSAGES[lang];
     gui.title(msg.guiTitle);
     wrap.title(msg.folders.wrap);
@@ -178,6 +205,7 @@ export function buildPanel(
     pose.title(msg.folders.pose);
 
     patternCtrl.name(msg.labels.pattern);
+    knotCtrl.name(msg.labels.knot);
     partCtrl.name(msg.labels.part);
     turnsCtrl.name(msg.labels.turns);
     fromCtrl.name(msg.labels.from);
@@ -187,6 +215,8 @@ export function buildPanel(
     rebuildCtrl.name(msg.labels.rebuild);
     addRopeCtrl.name(msg.labels.addRope);
     clearRopesCtrl.name(msg.labels.clearRopes);
+    measureRomCtrl.name(msg.labels.measureRom);
+    validateCtrl.name(msg.labels.validateReport);
     clothPresetCtrl.name(msg.labels.clothPreset);
     demoCorsetCtrl.name(msg.labels.demoCorset);
 
@@ -202,12 +232,16 @@ export function buildPanel(
     jointHandlesCtrl.name(msg.labels.showJointHandles);
 
     setOptionLabels(patternCtrl, PATTERNS, msg.patterns);
-    setOptionLabels(partCtrl, partNames, msg.parts);
+    setOptionLabels(knotCtrl, KNOTS, msg.knots);
+    setOptionLabels(partCtrl, [...(partAllowed ?? partNames)], msg.parts);
+    if (partFixed) partCtrl.disable();
+    else partCtrl.enable();
     setOptionLabels(clothPresetCtrl, CLOTH_PRESETS, msg.clothPresets);
 
     for (const p of poseCtrls) p.ctrl.name(msg.poseKeys[p.key] ?? p.key);
 
     patternCtrl.domElement.title = msg.tooltips.pattern;
+    knotCtrl.domElement.title = msg.tooltips.knot;
     partCtrl.domElement.title = msg.tooltips.part;
     turnsCtrl.domElement.title = msg.tooltips.turns;
     fromCtrl.domElement.title = msg.tooltips.from;
@@ -229,6 +263,11 @@ export function buildPanel(
     setLang,
     updateDisplay: () => {
       for (const c of allControllers) c.updateDisplay();
+    },
+    setPartConstraints: (allowed, fixed) => {
+      partAllowed = allowed;
+      partFixed = fixed;
+      setLang(currentLang);
     },
   };
 }

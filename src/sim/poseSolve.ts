@@ -43,6 +43,13 @@ export interface PoseSolveOptions {
   fdStep?: number;
   /** Per-key correction clamp per iteration, in radians. Default 0.06. */
   maxStepPerKey?: number;
+  /**
+   * Optional per-key joint limits: pose values are clamped to them after
+   * every iteration, so the solver's record cannot drift past the limits
+   * the body itself clamps to (a record/body divergence makes gradients
+   * lie and wastes correction on phantom travel).
+   */
+  limits?: Readonly<Record<string, { min: number; max: number }>>;
 }
 
 export interface PoseSolveResult {
@@ -107,6 +114,22 @@ function evaluateConstraints(body: BodyProxy, opts: PoseSolveOptions): Constrain
   }
 
   return out;
+}
+
+/**
+ * Largest constraint violation at the body's CURRENT pose (the caller sets
+ * the pose and updates parts first), with the violating constraint's key
+ * (`tie:<id>` or `sc:<partA>|<partB>`). Used by the remaining-ROM sweep.
+ */
+export function evaluatePoseViolation(
+  body: BodyProxy,
+  options: PoseSolveOptions = {},
+): { value: number; key: string | null } {
+  let worst = { value: 0, key: null as string | null };
+  for (const c of evaluateConstraints(body, options)) {
+    if (c.value > worst.value) worst = { value: c.value, key: c.key };
+  }
+  return worst;
 }
 
 /**
@@ -182,6 +205,8 @@ export function solvePoseConstraints(
     for (let k = 0; k < keys.length; k++) {
       const step = THREE.MathUtils.clamp(dq[k], -maxStep, maxStep);
       pose[keys[k]] += step;
+      const lim = options.limits?.[keys[k]];
+      if (lim) pose[keys[k]] = THREE.MathUtils.clamp(pose[keys[k]], lim.min, lim.max);
     }
     applyPose();
     current = evaluateConstraints(body, options);

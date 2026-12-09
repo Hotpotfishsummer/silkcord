@@ -16,6 +16,16 @@
     "poe:futomomo": "tsx tools/futomomo.ts",
     "poe:hogtie": "tsx tools/hogtie.ts",
     "poe:shinju": "tsx tools/shinju.ts",
+    "poe:patterns2": "tsx tools/patterns2.ts",
+    "poe:pose-jitter": "tsx tools/pose-jitter.ts",
+    "poe:rope-bind": "tsx tools/rope-bind.ts",
+    "poe:vrm-anatomy": "tsx tools/vrm-anatomy.ts",
+    "poe:vrm-rotation": "tsx tools/vrm-rotation.ts",
+    "poe:vrm-sweep": "tsx tools/vrm-sweep.ts",
+    "poe:vrm-poses": "tsx tools/vrm-poses.ts",
+    "poe:rom": "tsx tools/rom.ts",
+    "poe:knots": "tsx tools/knots.ts",
+    "poe:validate": "tsx tools/validate.ts",
     "poe:perf": "tsx tools/perf.ts"
   },
   "dependencies": {

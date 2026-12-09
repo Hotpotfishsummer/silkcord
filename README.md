@@ -30,6 +30,8 @@ npm run dev
 - `npm run poe:futomomo` — Verify the futomomo bundle wrap (folded shin+thigh) and its knee-lock tie
 - `npm run poe:hogtie` — Verify the hogtie closed-chain tie set (wrist/ankle columns + connectors block knee extension)
 - `npm run poe:shinju` — Verify the shinju chest harness structure (two bands + front stem) and settle
+- `npm run poe:patterns2` — Verify hishi / mermaid generators and takatekote / ebi tie blocking
+- `npm run poe:rom` — Verify remaining range-of-motion measurement (per-joint sweep against ties and self-collision)
 - `npm run poe:perf` — Run performance benchmark script
 
 ## Attribution

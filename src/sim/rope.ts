@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BodyPart } from '../body/types';
+import { radiusAt, type BodyPart } from '../body/types';
 import { BodyContactCollider } from './capsuleContact';
 import type { BodyCollider, ContactHit } from './collider';
 import { generateWrap, type WrapSpec } from './wrap';
@@ -34,6 +34,21 @@ export interface RopeOptions {
    * are pulled by `setParticleForce` instead of being anchored.
    */
   pinEnds?: boolean;
+  /**
+   * Structural bind anchors (app wraps): each particle generated on a body
+   * surface is softly tethered to that spot in the part's local frame, so a
+   * binding follows its limb instead of relying on friction alone — friction
+   * by itself loses a wrap within millimetres of migration along a tapered
+   * limb, because the slack kills the normal force that feeds the friction
+   * budget. Also enables capsule fallback ejection for buried particles.
+   */
+  bindAnchors?: boolean;
+  /** XPBD compliance of the bind tether (m/N). */
+  bindCompliance?: number;
+  /** Free play around the bound position before the tether engages (m). */
+  bindDeadzone?: number;
+  /** Rope-on-rope friction inside knot cores. Default: body friction x 1.25. */
+  knotFriction?: number;
 }
 
 export const DEFAULT_ROPE: RopeOptions = {
@@ -52,6 +67,8 @@ export const DEFAULT_ROPE: RopeOptions = {
   damping: 0.92,
   gravity: -9.81,
   pinEnds: true,
+  bindCompliance: 2e-6,
+  bindDeadzone: 0.003,
 };
 
 /** How far outside the surface the rope starts, so its first contact is a clean one. */
@@ -126,6 +143,37 @@ export class Rope {
     targetWorld: THREE.Vector3;
   }[] = [];
 
+  // Structural bind anchors (see RopeOptions.bindAnchors): per-particle
+  // owning part index (-1 = free/bridge point), the bound position in that
+  // part's local frame (captured from the tightened wrap path), and its
+  // world-space target recomputed once per step.
+  private readonly bindParts: readonly BodyPart[];
+  private readonly bPart: Int32Array;
+  private readonly bLocal: Float32Array;
+  private readonly bTarget: Float32Array;
+  private hasBind = false;
+
+  // Template-knot state (see sim/knots.ts): persistent authored contact
+  // pairs inside the knot core, with a stick latch per pair.
+  private readonly knotMeta?: import('./knots').KnotMeta;
+  private readonly kA: Int32Array;
+  private readonly kB: Int32Array;
+  private readonly kLock: Uint8Array;
+  private readonly kLatched: Uint8Array;
+  /** Latched tangential offset (b - a) projected on the pair's tangent plane. */
+  private readonly kAnchor: Float32Array;
+  private readonly kStick: Int32Array;
+  /** Normal lambda accumulated over the current step, per pair (friction budget). */
+  private readonly kLambda: Float32Array;
+  /** Accumulated tangential slip per pair (m), for the knot report. */
+  private readonly kSlip: Float32Array;
+  private knotSlipEvents = 0;
+  /** Forming-guide state: end part + core tight positions in its frame. */
+  private kPart: BodyPart | null = null;
+  private readonly kLocal: Float32Array;
+  private readonly kGuide: Float32Array;
+  private kGuideActive = false;
+
   private readonly hit: ContactHit = { distance: 0, nx: 0, ny: 0, nz: 0, vx: 0, vy: 0, vz: 0 };
 
   constructor(
@@ -160,6 +208,10 @@ export class Rope {
       damping: options.damping ?? DEFAULT_ROPE.damping!,
       gravity: options.gravity ?? DEFAULT_ROPE.gravity!,
       pinEnds: options.pinEnds ?? DEFAULT_ROPE.pinEnds!,
+      bindAnchors: options.bindAnchors ?? false,
+      bindCompliance: options.bindCompliance ?? DEFAULT_ROPE.bindCompliance!,
+      bindDeadzone: options.bindDeadzone ?? DEFAULT_ROPE.bindDeadzone!,
+      knotFriction: options.knotFriction ?? (options.friction ?? DEFAULT_ROPE.friction!) * 1.25,
     };
 
     const generated = generateWrap(parts, spec, options.radius, options.segmentLength, START_CLEARANCE);
@@ -203,6 +255,33 @@ export class Rope {
     this.contactForce = new Float32Array(n);
     this.pressures = new Float32Array(n);
     this.edgePress = new Float32Array(Math.max(0, n - 1));
+    // Anchor candidates are the parts the wrap was generated against, NOT
+    // every body part: at rest the forearm hangs within millimetres of the
+    // thigh, and nearest-surface attribution across all parts steals inner
+    // forearm particles for the thigh.
+    this.bindParts = generated.parts.length > 0 ? generated.parts : parts;
+    this.bPart = new Int32Array(n).fill(-1);
+    this.bLocal = new Float32Array(n * 3);
+    this.bTarget = new Float32Array(n * 3);
+    this.knotMeta = generated.knot;
+    const kp = generated.knot?.pairs.length ?? 0;
+    this.kA = new Int32Array(kp);
+    this.kB = new Int32Array(kp);
+    this.kLock = new Uint8Array(kp);
+    this.kLatched = new Uint8Array(kp);
+    this.kAnchor = new Float32Array(kp * 3);
+    this.kStick = new Int32Array(kp);
+    this.kLambda = new Float32Array(kp);
+    this.kSlip = new Float32Array(kp);
+    this.kLocal = new Float32Array(n * 3);
+    this.kGuide = new Float32Array(n * 3);
+    if (generated.knot) {
+      generated.knot.pairs.forEach((p, i) => {
+        this.kA[i] = p.a;
+        this.kB[i] = p.b;
+        this.kLock[i] = p.locking ? 1 : 0;
+      });
+    }
     this.targetTightness = this.options.tightness;
 
     const invM = 1 / this.options.particleMass;
@@ -220,6 +299,23 @@ export class Rope {
       let x = generated.restingWorld[i * 3];
       let y = generated.restingWorld[i * 3 + 1];
       let z = generated.restingWorld[i * 3 + 2];
+
+      // Knot core particles keep their authored positions: the conform
+      // snap would pull the tuck out of the surface, and recomputing the
+      // tight spot from the mesh's closest point mangles the template
+      // (its tight points sit inside the surface by design).
+      if (generated.knot && i >= generated.knot.coreStart && i <= generated.knot.coreEnd) {
+        tightWorld[i * 3] = generated.tightWorld[i * 3];
+        tightWorld[i * 3 + 1] = generated.tightWorld[i * 3 + 1];
+        tightWorld[i * 3 + 2] = generated.tightWorld[i * 3 + 2];
+        this.pos[i * 3] = x;
+        this.pos[i * 3 + 1] = y;
+        this.pos[i * 3 + 2] = z;
+        this.prevPos[i * 3] = x;
+        this.prevPos[i * 3 + 1] = y;
+        this.prevPos[i * 3 + 2] = z;
+        continue;
+      }
 
       // Snap initial points onto the real collider surface unless it's a spanning bridge between limbs.
       const isTightSurface =
@@ -292,6 +388,74 @@ export class Rope {
         targetWorld: worldN.clone(),
       });
     }
+
+    // Bind-anchor attribution: a particle belongs to the part whose capsule
+    // surface its tightened position hugs (within 20mm). Points further from
+    // every surface are spanning bridges and stay unanchored.
+    if (this.options.bindAnchors) {
+      const wp = new THREE.Vector3();
+      const inv = new THREE.Matrix4();
+      for (let i = 0; i < n; i++) {
+        // Knot core particles are NOT bind-anchored: the knot must hold
+        // (or slip) by its own structure, not by being glued to the part.
+        if (generated.knot && i >= generated.knot.coreStart && i <= generated.knot.coreEnd) continue;
+        wp.set(tightWorld[i * 3], tightWorld[i * 3 + 1], tightWorld[i * 3 + 2]);
+        let best = 0.02;
+        let bestPart = -1;
+        for (let pi = 0; pi < this.bindParts.length; pi++) {
+          const part = this.bindParts[pi];
+          const e = part.matrix.elements;
+          let ax = e[4];
+          let ay = e[5];
+          let az = e[6];
+          const al = Math.hypot(ax, ay, az) || 1;
+          ax /= al;
+          ay /= al;
+          az /= al;
+          const rx = wp.x - e[12];
+          const ry = wp.y - e[13];
+          const rz = wp.z - e[14];
+          let t = (rx * ax + ry * ay + rz * az) / part.length;
+          t = Math.max(0, Math.min(1, t));
+          const cx = e[12] + ax * t * part.length;
+          const cy = e[13] + ay * t * part.length;
+          const cz = e[14] + az * t * part.length;
+          const axisDist = Math.hypot(wp.x - cx, wp.y - cy, wp.z - cz);
+          const surf = Math.abs(axisDist - radiusAt(part, t));
+          if (surf < best) {
+            best = surf;
+            bestPart = pi;
+          }
+        }
+        if (bestPart >= 0) {
+          inv.copy(this.bindParts[bestPart].matrix).invert();
+          const lp = wp.clone().applyMatrix4(inv);
+          this.bPart[i] = bestPart;
+          this.bLocal[i * 3] = lp.x;
+          this.bLocal[i * 3 + 1] = lp.y;
+          this.bLocal[i * 3 + 2] = lp.z;
+          this.hasBind = true;
+        }
+      }
+    }
+
+    // Forming guide for a template knot: the authored TIGHT core
+    // positions, captured in the end part's local frame. During the
+    // cinch window the solver tethers core particles to these spots
+    // (the guide-pin authoring method from the knot research, applied
+    // at spawn time); afterwards the guide lets go and the knot must
+    // hold by its own pairs and geometry.
+    if (generated.knot) {
+      this.kPart = generated.endPart;
+      const inv = new THREE.Matrix4().copy(generated.endPart.matrix).invert();
+      const v = new THREE.Vector3();
+      for (let i = generated.knot.coreStart; i <= generated.knot.coreEnd; i++) {
+        v.set(tightWorld[i * 3], tightWorld[i * 3 + 1], tightWorld[i * 3 + 2]).applyMatrix4(inv);
+        this.kLocal[i * 3] = v.x;
+        this.kLocal[i * 3 + 1] = v.y;
+        this.kLocal[i * 3 + 2] = v.z;
+      }
+    }
   }
 
   /** Advances the XPBD simulation by `dt` seconds. */
@@ -311,6 +475,8 @@ export class Rope {
       friction,
       damping,
       radius,
+      bindCompliance,
+      bindDeadzone,
     } = this.options;
 
     // Progressively cinch rest lengths from 1.0 to targetTightness to build uniform tension without snapping.
@@ -324,6 +490,7 @@ export class Rope {
       this.applyTightnessScale(this.targetTightness);
     }
     this.lambdaStep.fill(0);
+    this.knotSlipEvents = 0;
     const dtSub = dt / substeps;
     const dtSubSq = dtSub * dtSub;
     const alphaStretch = stretchCompliance / dtSubSq;
@@ -338,6 +505,34 @@ export class Rope {
       const idx = p.index * 3;
       p.prevWorld.set(this.pos[idx], this.pos[idx + 1], this.pos[idx + 2]);
       p.targetWorld.copy(p.local).applyMatrix4(p.part.matrix);
+    }
+
+    // Knot forming-guide targets (part matrices are constant during a step).
+    this.kGuideActive = false;
+    if (this.kPart && this.knotMeta && this.cinchElapsed < this.options.cinchDuration) {
+      this.kGuideActive = true;
+      const v = new THREE.Vector3();
+      for (let i = this.knotMeta.coreStart; i <= this.knotMeta.coreEnd; i++) {
+        v.set(this.kLocal[i * 3], this.kLocal[i * 3 + 1], this.kLocal[i * 3 + 2]).applyMatrix4(this.kPart.matrix);
+        this.kGuide[i * 3] = v.x;
+        this.kGuide[i * 3 + 1] = v.y;
+        this.kGuide[i * 3 + 2] = v.z;
+      }
+    }
+
+    // Bind-anchor world targets (part matrices are constant during a step).
+    if (this.hasBind) {
+      for (let i = 0; i < n; i++) {
+        const pi = this.bPart[i];
+        if (pi < 0) continue;
+        const m = this.bindParts[pi].matrix.elements;
+        const lx = this.bLocal[i * 3];
+        const ly = this.bLocal[i * 3 + 1];
+        const lz = this.bLocal[i * 3 + 2];
+        this.bTarget[i * 3] = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
+        this.bTarget[i * 3 + 1] = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
+        this.bTarget[i * 3 + 2] = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
+      }
     }
 
     for (let sub = 0; sub < substeps; sub++) {
@@ -575,6 +770,15 @@ export class Rope {
               this.aPy[i] -= this.hit.ny * ad;
               this.aPz[i] -= this.hit.nz * ad;
             }
+            // Buried deeper than a rope diameter, the mesh's closest point
+            // can sit on the far side of the limb and eject the particle
+            // *through* it. The capsule core gives an unambiguous radial
+            // direction instead; eject along it and drop the stale plane.
+            if (this.hasBind && this.hit.distance < -2 * radius && this.ejectDeep(i, px, py, pz)) {
+              this.cActive[i] = 0;
+              this.aActive[i] = 0;
+              continue;
+            }
             dist = this.hit.distance;
             nx = this.hit.nx;
             ny = this.hit.ny;
@@ -711,6 +915,51 @@ export class Rope {
         }
       }
 
+      // 6c. Structural bind anchors: XPBD tether to the bound spot in the
+      // part's local frame, with a deadzone of free play. This is what makes
+      // a wrap a binding rather than a loose ring balanced on friction: the
+      // limb can move arbitrarily and the wrap's particles keep their place
+      // on it, while a few millimetres of give remain for settling.
+      if (this.hasBind) {
+        const alphaBind = bindCompliance / dtSubSq;
+        for (let i = 0; i < n; i++) {
+          if (this.bPart[i] < 0) continue;
+          const w = this.invMass[i];
+          if (w === 0) continue;
+          const idx = i * 3;
+          const dx = this.pos[idx] - this.bTarget[idx];
+          const dy = this.pos[idx + 1] - this.bTarget[idx + 1];
+          const dz = this.pos[idx + 2] - this.bTarget[idx + 2];
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist <= bindDeadzone) continue;
+          const corr = ((dist - bindDeadzone) / dist) * (w / (w + alphaBind));
+          this.pos[idx] -= dx * corr;
+          this.pos[idx + 1] -= dy * corr;
+          this.pos[idx + 2] -= dz * corr;
+        }
+      }
+
+      // 6c2. Knot forming guide (cinch window only): tether core
+      // particles to their authored tight spots so the template forms
+      // instead of unrolling; the guide releases when the cinch ends.
+      if (this.kGuideActive && this.knotMeta) {
+        const alphaGuide = 1e-6 / dtSubSq;
+        for (let i = this.knotMeta.coreStart; i <= this.knotMeta.coreEnd; i++) {
+          const w = this.invMass[i];
+          if (w === 0) continue;
+          const idx = i * 3;
+          const corr = w / (w + alphaGuide);
+          this.pos[idx] -= (this.pos[idx] - this.kGuide[idx]) * corr;
+          this.pos[idx + 1] -= (this.pos[idx + 1] - this.kGuide[idx + 1]) * corr;
+          this.pos[idx + 2] -= (this.pos[idx + 2] - this.kGuide[idx + 2]) * corr;
+        }
+      }
+
+      // 6d. Template-knot persistent pairs — solved after everything else
+      // so they get the last word inside the core (a body-contact push
+      // must not silently shove a strand through its crossing).
+      if (this.knotMeta) this.solveKnotPairs();
+
       // 7. Derive velocities for next substep.
       const invDt = 1 / dtSub;
       for (let i = 0; i < n; i++) {
@@ -763,6 +1012,59 @@ export class Rope {
     }
 
     this.collider.endStep();
+  }
+
+  /**
+   * Eject a deeply buried particle along the radial direction of the body
+   * capsule whose core it is inside (deepest core penetration wins). Capsule
+   * axes stay meaningful where the mesh's closest point does not. Returns
+   * false when the particle is inside no capsule core.
+   */
+  private ejectDeep(i: number, px: number, py: number, pz: number): boolean {
+    let bestPen = 0;
+    let bx = 0;
+    let by = 0;
+    let bz = 0;
+    let found = false;
+    for (const part of this.bindParts) {
+      const e = part.matrix.elements;
+      let ax = e[4];
+      let ay = e[5];
+      let az = e[6];
+      const al = Math.hypot(ax, ay, az) || 1;
+      ax /= al;
+      ay /= al;
+      az /= al;
+      const rx = px - e[12];
+      const ry = py - e[13];
+      const rz = pz - e[14];
+      let t = (rx * ax + ry * ay + rz * az) / part.length;
+      t = Math.max(0, Math.min(1, t));
+      const cx = e[12] + ax * t * part.length;
+      const cy = e[13] + ay * t * part.length;
+      const cz = e[14] + az * t * part.length;
+      const dx = px - cx;
+      const dy = py - cy;
+      const dz = pz - cz;
+      const axisDist = Math.hypot(dx, dy, dz);
+      if (axisDist < 1e-6) continue;
+      const rAt = radiusAt(part, t);
+      const pen = rAt - axisDist;
+      if (pen > bestPen) {
+        bestPen = pen;
+        const s = (rAt + this.radius) / axisDist;
+        bx = cx + dx * s;
+        by = cy + dy * s;
+        bz = cz + dz * s;
+        found = true;
+      }
+    }
+    if (!found) return false;
+    const idx = i * 3;
+    this.pos[idx] = bx;
+    this.pos[idx + 1] = by;
+    this.pos[idx + 2] = bz;
+    return true;
   }
 
   /** Backward-compatible alias for `step()`. */
@@ -827,6 +1129,191 @@ export class Rope {
   }
 
   /** Sets a persistent external force (N) on one particle, applied every step until cleared. No-op on pinned particles. */
+  /**
+   * Persistent authored pairs inside a template-knot core. Normal:
+   * non-penetration at one rope diameter. Tangential: Coulomb friction
+   * while unlatched; once a pair has stuck under load for a sustained
+   * run of substeps it LATCHES — its tangential offset is frozen as a
+   * constraint, not a per-substep friction budget (plain XPBD friction
+   * creeps loose under constant load; the latch is what makes a knot a
+   * knot). A latched locking pair releases only when the tangential
+   * deviation exceeds a budget priced by the whole locking region's
+   * capstan factor, mu_eff = mu * e^(mu * sum phi_locking) (capped x6) —
+   * the localized tension drop real knots exhibit across the collar.
+   */
+  private solveKnotPairs(): void {
+    const { pos, prevPos, invMass, radius } = this;
+    const meta = this.knotMeta!;
+    const mu = this.options.knotFriction;
+    const muEffLock = mu * Math.min(6, Math.exp(mu * meta.lockingPhi));
+    const rest = radius * 2;
+    const count = this.kA.length;
+    for (let p = 0; p < count; p++) {
+      const a = this.kA[p];
+      const b = this.kB[p];
+      const wa = invMass[a];
+      const wb = invMass[b];
+      const wSum = wa + wb;
+      if (wSum === 0) continue;
+      const ai = a * 3;
+      const bi = b * 3;
+      let dx = pos[bi] - pos[ai];
+      let dy = pos[bi + 1] - pos[ai + 1];
+      let dz = pos[bi + 2] - pos[ai + 2];
+      let dist = Math.hypot(dx, dy, dz);
+      if (dist < 1e-9) continue;
+      // Two-sided within a slack band: a dressed knot's crossings are
+      // kept IN contact by the surrounding structure (neighbouring
+      // strands, the surface, tail tension), which a bare pair cannot
+      // see — so beyond rest + slack the pair also pulls together.
+      // Without this the core is held by nothing once the forming guide
+      // releases, and the loops open instead of locking.
+      let pen = 0;
+      if (dist > rest + 0.02) {
+        // Pair separated far beyond contact: the crossing has been
+        // dragged apart — disengaged. Count it as a slip if it was
+        // latched, and never yank distant particles together.
+        if (this.kLatched[p] === 1) {
+          this.kLatched[p] = 0;
+          this.knotSlipEvents++;
+        }
+        this.kStick[p] = 0;
+        continue;
+      }
+      if (dist !== rest) {
+        // Two-sided AT rest distance: a dressed crossing sits at one
+        // diameter, held in contact by the surrounding structure.
+        pen = dist < rest ? rest - dist : 0.002;
+        const corr = ((dist - rest) / dist) * (dist < rest ? 0.9 : 0.5);
+        pos[ai] += dx * corr * (wa / wSum);
+        pos[ai + 1] += dy * corr * (wa / wSum);
+        pos[ai + 2] += dz * corr * (wa / wSum);
+        pos[bi] -= dx * corr * (wb / wSum);
+        pos[bi + 1] -= dy * corr * (wb / wSum);
+        pos[bi + 2] -= dz * corr * (wb / wSum);
+        // Peak-hold estimate of the pair's sustained engagement depth —
+        // the normal-load proxy for the latch release budget.
+        this.kLambda[p] = Math.max(this.kLambda[p] * 0.95, pen);
+        dx = pos[bi] - pos[ai];
+        dy = pos[bi + 1] - pos[ai + 1];
+        dz = pos[bi + 2] - pos[ai + 2];
+        dist = Math.hypot(dx, dy, dz);
+        if (dist < 1e-9) continue;
+      }
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const nz = dz / dist;
+      // Tangential offset of b relative to a (component ⊥ pair axis).
+      const dn = dx * nx + dy * ny + dz * nz;
+      const ox = dx - dn * nx;
+      const oy = dy - dn * ny;
+      const oz = dz - dn * nz;
+
+      if (this.kLatched[p] === 1) {
+        const dvx = ox - this.kAnchor[p * 3];
+        const dvy = oy - this.kAnchor[p * 3 + 1];
+        const dvz = oz - this.kAnchor[p * 3 + 2];
+        const dev = Math.hypot(dvx, dvy, dvz);
+        const muEff = this.kLock[p] === 1 ? muEffLock : mu;
+        const budget = 0.002 + muEff * this.kLambda[p];
+        if (dev <= budget) {
+          pos[ai] += dvx * (wa / wSum);
+          pos[ai + 1] += dvy * (wa / wSum);
+          pos[ai + 2] += dvz * (wa / wSum);
+          pos[bi] -= dvx * (wb / wSum);
+          pos[bi + 1] -= dvy * (wb / wSum);
+          pos[bi + 2] -= dvz * (wb / wSum);
+        } else {
+          this.kLatched[p] = 0;
+          this.kStick[p] = 0;
+          this.kSlip[p] += Math.min(0.05, dev - budget);
+          this.knotSlipEvents++;
+        }
+        continue;
+      }
+
+      // Unlatched: Coulomb friction on this substep's relative motion.
+      const rvx = pos[bi] - prevPos[bi] - (pos[ai] - prevPos[ai]);
+      const rvy = pos[bi + 1] - prevPos[bi + 1] - (pos[ai + 1] - prevPos[ai + 1]);
+      const rvz = pos[bi + 2] - prevPos[bi + 2] - (pos[ai + 2] - prevPos[ai + 2]);
+      const rvn = rvx * nx + rvy * ny + rvz * nz;
+      const tx = rvx - rvn * nx;
+      const ty = rvy - rvn * ny;
+      const tz = rvz - rvn * nz;
+      const tLen = Math.hypot(tx, ty, tz);
+      if (tLen > 1e-9 && pen > 0) {
+        const maxSlip = mu * pen;
+        const dampScale = tLen <= maxSlip ? 1 : maxSlip / tLen;
+        const fCorr = dampScale / wSum;
+        pos[ai] += tx * fCorr * wa;
+        pos[ai + 1] += ty * fCorr * wa;
+        pos[ai + 2] += tz * fCorr * wa;
+        pos[bi] -= tx * fCorr * wb;
+        pos[bi + 1] -= ty * fCorr * wb;
+        pos[bi + 2] -= tz * fCorr * wb;
+        if (dampScale >= 1) {
+          this.kStick[p]++;
+          if (this.kStick[p] >= 24) {
+            this.kLatched[p] = 1;
+            this.kAnchor[p * 3] = ox;
+            this.kAnchor[p * 3 + 1] = oy;
+            this.kAnchor[p * 3 + 2] = oz;
+          }
+        } else {
+          this.kStick[p] = 0;
+          this.kSlip[p] += tLen - maxSlip;
+        }
+      } else {
+        this.kStick[p] = 0;
+      }
+    }
+  }
+
+  /**
+   * Knot state for the validator: 'locked' when every locking pair is
+   * latched, 'slipping' when a latch released during the last step,
+   * otherwise 'friction-held' (structure present, held by friction only).
+   */
+  knotReport(): {
+    kind: string;
+    pairs: number;
+    lockingPairs: number;
+    latchedLocking: number;
+    maxSlipMm: number;
+    coreStart: number;
+    coreEnd: number;
+    state: 'locked' | 'friction-held' | 'slipping';
+  } | null {
+    const meta = this.knotMeta;
+    if (!meta) return null;
+    let lockingPairs = 0;
+    let latchedLocking = 0;
+    let maxSlip = 0;
+    for (let p = 0; p < this.kA.length; p++) {
+      if (this.kLock[p] === 1) {
+        lockingPairs++;
+        if (this.kLatched[p] === 1) latchedLocking++;
+      }
+      if (this.kSlip[p] > maxSlip) maxSlip = this.kSlip[p];
+    }
+    const state =
+      this.knotSlipEvents > 0
+        ? 'slipping'
+        : lockingPairs > 0 && latchedLocking === lockingPairs
+          ? 'locked'
+          : 'friction-held';
+    return {
+      kind: meta.kind,
+      pairs: this.kA.length,
+      lockingPairs,
+      latchedLocking,
+      maxSlipMm: Math.round(maxSlip * 10000) / 10,
+      coreStart: meta.coreStart,
+      coreEnd: meta.coreEnd,
+      state,
+    };
+  }
+
   setParticleForce(index: number, fx: number, fy: number, fz: number): void {
     const idx = index * 3;
     this.forces[idx] = fx;

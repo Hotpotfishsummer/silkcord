@@ -29,6 +29,12 @@ interface JointMapping {
   axis: 'x' | 'y' | 'z';
   sign: number;
   restOffset: number;
+  /**
+   * Axial-twist keys compose AFTER the bone's main Euler, in the flexed
+   * bone frame — an Euler component would twist about the rest-frame axis
+   * instead of the limb's current long axis (measured, tools/vrm-rotation.ts).
+   */
+  twist?: boolean;
 }
 
 export interface JointLimits {
@@ -36,20 +42,45 @@ export interface JointLimits {
   max: number;
 }
 
-/** Anatomical angle limits (in radians) per pose key to prevent reverse/unnatural folding. */
+/**
+ * Joint limits in pose-value units, calibrated on the rig against AAOS
+ * goniometry standards (tools/vrm-anatomy.ts; pose values map ~1:1 to real
+ * joint angles on this rig): shoulder abduction 170° / adduction to torso
+ * contact, flexion 165° / extension 60°, elbow flexion 150°, hip flexion
+ * 120° / extension 30°, hip abduction 45° / adduction 30°, knee 145°,
+ * rotations per the axial measurements in tools/vrm-rotation.ts.
+ */
 export const JOINT_LIMITS: Readonly<Record<string, JointLimits>> = {
-  shoulderL: { min: -0.1, max: 1.8 },
-  shoulderL_fwd: { min: -0.65, max: 1.8 },
-  elbowL: { min: 0, max: 2.2 },
-  shoulderR: { min: -0.1, max: 1.8 },
-  shoulderR_fwd: { min: -0.65, max: 1.8 },
-  elbowR: { min: 0, max: 2.2 },
-  hipL: { min: -0.4, max: 1.8 },
-  kneeL: { min: 0, max: 2.2 },
-  hipR: { min: -0.4, max: 1.8 },
-  kneeR: { min: 0, max: 2.2 },
+  shoulderL: { min: -0.55, max: 2.65 },
+  shoulderL_fwd: { min: -1.05, max: 2.9 },
+  elbowL: { min: 0, max: 2.62 },
+  shoulderR: { min: -0.55, max: 2.65 },
+  shoulderR_fwd: { min: -1.05, max: 2.9 },
+  elbowR: { min: 0, max: 2.62 },
+  hipL: { min: -2.1, max: 0.5 },
+  kneeL: { min: 0, max: 2.5 },
+  hipR: { min: -2.1, max: 0.5 },
+  kneeR: { min: 0, max: 2.5 },
+  hipL_abd: { min: -0.52, max: 0.79 },
+  hipR_abd: { min: -0.52, max: 0.79 },
+  // Axial rotation keys (measured on the rig, tools/vrm-rotation.ts):
+  // positive = internal rotation for shoulder/hip, pronation for the forearm.
+  shoulderL_rot: { min: -1.55, max: 1.55 },
+  shoulderR_rot: { min: -1.55, max: 1.55 },
+  elbowL_rot: { min: -1.5, max: 1.5 },
+  elbowR_rot: { min: -1.5, max: 1.5 },
+  hipL_rot: { min: -0.9, max: 0.7 },
+  hipR_rot: { min: -0.9, max: 0.7 },
   spine: { min: -0.35, max: 1.1 },
 };
+
+/** The axial-twist mapping for a pose key, or null when the key is not a twist key. */
+export function getTwistMapping(
+  key: string,
+): { boneName: string; axis: 'x' | 'y' | 'z'; sign: number } | null {
+  const m = JOINT_MAP.find((x) => x.key === key && x.twist);
+  return m ? { boneName: m.boneName, axis: m.axis, sign: m.sign } : null;
+}
 
 const DEFAULT_LIMIT: JointLimits = { min: -1.6, max: 1.6 };
 
@@ -67,9 +98,20 @@ const JOINT_MAP: JointMapping[] = [
   { key: 'shoulderR_fwd', boneName: 'J_Bip_R_UpperArm', axis: 'y', sign: 1, restOffset: 0 },
   { key: 'elbowR', boneName: 'J_Bip_R_LowerArm', axis: 'y', sign: 1, restOffset: 0 },
   { key: 'hipL', boneName: 'J_Bip_L_UpperLeg', axis: 'x', sign: -1, restOffset: 0 },
-  { key: 'kneeL', boneName: 'J_Bip_L_LowerLeg', axis: 'x', sign: 1, restOffset: 0 },
+  { key: 'hipL_abd', boneName: 'J_Bip_L_UpperLeg', axis: 'z', sign: -1, restOffset: 0 },
+  { key: 'kneeL', boneName: 'J_Bip_L_LowerLeg', axis: 'x', sign: -1, restOffset: 0 },
   { key: 'hipR', boneName: 'J_Bip_R_UpperLeg', axis: 'x', sign: -1, restOffset: 0 },
-  { key: 'kneeR', boneName: 'J_Bip_R_LowerLeg', axis: 'x', sign: 1, restOffset: 0 },
+  { key: 'hipR_abd', boneName: 'J_Bip_R_UpperLeg', axis: 'z', sign: 1, restOffset: 0 },
+  { key: 'kneeR', boneName: 'J_Bip_R_LowerLeg', axis: 'x', sign: -1, restOffset: 0 },
+  // Axial rotation (tools/vrm-rotation.ts): UpperArm/LowerArm twist about
+  // local X, UpperLeg about local Y. Signs chosen so positive = internal
+  // rotation (shoulder/hip) / pronation (forearm) on both sides.
+  { key: 'shoulderL_rot', boneName: 'J_Bip_L_UpperArm', axis: 'x', sign: -1, restOffset: 0, twist: true },
+  { key: 'shoulderR_rot', boneName: 'J_Bip_R_UpperArm', axis: 'x', sign: -1, restOffset: 0, twist: true },
+  { key: 'elbowL_rot', boneName: 'J_Bip_L_LowerArm', axis: 'x', sign: -1, restOffset: 0, twist: true },
+  { key: 'elbowR_rot', boneName: 'J_Bip_R_LowerArm', axis: 'x', sign: -1, restOffset: 0, twist: true },
+  { key: 'hipL_rot', boneName: 'J_Bip_L_UpperLeg', axis: 'y', sign: 1, restOffset: 0, twist: true },
+  { key: 'hipR_rot', boneName: 'J_Bip_R_UpperLeg', axis: 'y', sign: -1, restOffset: 0, twist: true },
   { key: 'spine', boneName: 'J_Bip_C_Spine', axis: 'x', sign: -1, restOffset: 0 },
 ];
 
@@ -243,18 +285,37 @@ export class SkinnedBody implements BodyProxy {
   private applyPoseToParts(): void {
     if (this.poseDirty) {
       const eulers = new Map<string, { x: number; y: number; z: number }>();
+      const twists = new Map<string, THREE.Quaternion>();
+      const axisVec = {
+        x: new THREE.Vector3(1, 0, 0),
+        y: new THREE.Vector3(0, 1, 0),
+        z: new THREE.Vector3(0, 0, 1),
+      };
       for (const m of JOINT_MAP) {
-        if (!eulers.has(m.boneName)) eulers.set(m.boneName, { x: 0, y: 0, z: 0 });
         const val = (this.pose[m.key] ?? 0) * m.sign + m.restOffset;
-        eulers.get(m.boneName)![m.axis] += val;
+        if (m.twist) {
+          const acc = twists.get(m.boneName) ?? new THREE.Quaternion();
+          acc.multiply(new THREE.Quaternion().setFromAxisAngle(axisVec[m.axis], val));
+          twists.set(m.boneName, acc);
+        } else {
+          if (!eulers.has(m.boneName)) eulers.set(m.boneName, { x: 0, y: 0, z: 0 });
+          eulers.get(m.boneName)![m.axis] += val;
+        }
       }
 
-      for (const [boneName, e] of eulers) {
+      for (const boneName of new Set([...eulers.keys(), ...twists.keys()])) {
         const bone = this.bones.get(boneName);
         const rest = this.restQuats.get(boneName);
         if (!bone || !rest) continue;
-        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(e.x, e.y, e.z, 'XYZ'));
+        const e = eulers.get(boneName) ?? { x: 0, y: 0, z: 0 };
+        // ZYX order: the swing-plane rotation (y) is applied in the frame
+        // already elevated by z — under XYZ the shoulder's "forward" key only
+        // re-aimed the abduction plane instead of flexing (measured in
+        // tools/vrm-anatomy.ts). Single-axis bones are unaffected by order.
+        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(e.x, e.y, e.z, 'ZYX'));
         bone.quaternion.copy(rest).multiply(q);
+        const tw = twists.get(boneName);
+        if (tw) bone.quaternion.multiply(tw);
       }
 
       this.root.updateMatrixWorld(true);
@@ -294,6 +355,13 @@ export class SkinnedBody implements BodyProxy {
     return out.setFromMatrixPosition(bone.matrixWorld);
   }
 
+  /** Copies the world-space orientation of `boneName` into `out`. */
+  getBoneWorldQuaternion(boneName: string, out: THREE.Quaternion): THREE.Quaternion {
+    const bone = this.bones.get(boneName);
+    if (!bone) throw new Error(`unknown bone "${boneName}"`);
+    return bone.getWorldQuaternion(out);
+  }
+
   /**
    * Solves the pose angle(s) on `controlBoneName` so that the vector from `controlBoneName`
    * to `endBoneName` points as close as possible to `worldTarget`, writing clamped values
@@ -310,7 +378,9 @@ export class SkinnedBody implements BodyProxy {
     const rest = this.restQuats.get(controlBoneName);
     if (!bone || !endBone || !rest || !bone.parent) return;
 
-    const mappings = JOINT_MAP.filter((m) => m.boneName === controlBoneName);
+    // Pointing IK drives flexion/abduction keys only — axial twist keys on
+    // the same bone must not enter this solver (they are dragged separately).
+    const mappings = JOINT_MAP.filter((m) => m.boneName === controlBoneName && !m.twist);
     if (mappings.length === 0) return;
 
     const controlPos = _pA.setFromMatrixPosition(bone.matrixWorld);
@@ -360,41 +430,137 @@ export class SkinnedBody implements BodyProxy {
       return;
     }
 
-    // 2-DOF shoulder: Ry(ey) * Rz(ez) in XYZ Euler order.
-    const zMap = mappings.find((m) => m.axis === 'z');
-    const yMap = mappings.find((m) => m.axis === 'y');
-    if (!zMap || !yMap) return;
-
-    const r = Math.hypot(restDir.x, restDir.y);
-    if (r > 1e-6) {
-      const phi0 = Math.atan2(restDir.y, restDir.x);
-      const sinVal = Math.max(-1, Math.min(1, targetDir.y / r));
-      const alpha = Math.asin(sinVal);
-      const cand1 = wrapPi((alpha - phi0 - zMap.restOffset) / zMap.sign);
-      const cand2 = wrapPi((Math.PI - alpha - phi0 - zMap.restOffset) / zMap.sign);
-
-      const lim = JOINT_LIMITS[zMap.key] ?? DEFAULT_LIMIT;
-      const cur = outPose[zMap.key] ?? 0;
-      const inRange1 = cand1 >= lim.min && cand1 <= lim.max;
-      const inRange2 = cand2 >= lim.min && cand2 <= lim.max;
-      let chosen: number;
-      if (inRange1 && !inRange2) chosen = cand1;
-      else if (inRange2 && !inRange1) chosen = cand2;
-      else chosen = Math.abs(cand1 - cur) <= Math.abs(cand2 - cur) ? cand1 : cand2;
-
-      outPose[zMap.key] = clampJointAngle(zMap.key, chosen);
+    // Multi-axis pointing (shoulder z+y, hip x+z): Gauss-Seidel projection
+    // in the rest-local frame. Each pass rotates the working direction
+    // toward the target about one mapping axis at a time; dragging re-calls
+    // this with fresh body state on every pointer move, so residuals
+    // self-correct. Components apply in x, then y, then z order, matching
+    // the ZYX Euler composition in applyPoseToParts.
+    const axisVec = (axis: 'x' | 'y' | 'z'): THREE.Vector3 =>
+      axis === 'x' ? new THREE.Vector3(1, 0, 0) : axis === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+    const ordered = [...mappings].sort((a, b) => a.axis.localeCompare(b.axis));
+    const components = new Map<string, number>();
+    for (const m of ordered) {
+      components.set(m.key, (outPose[m.key] ?? 0) * m.sign + m.restOffset);
     }
+    // Exact forward direction for the current components (x applied first,
+    // then y, then z — the ZYX composition). Recomputed after every update
+    // so the projection steps work on true kinematics, not an incremental
+    // approximation.
+    const computeDir = (): THREE.Vector3 => {
+      const d = restDir.clone();
+      for (const m of ordered) {
+        d.applyAxisAngle(axisVec(m.axis), components.get(m.key)!);
+      }
+      return d;
+    };
+    // A component's effective rotation axis in the output frame is its own
+    // axis pushed through the components composed OUTSIDE it (for ey that
+    // is Rz(ez)·ŷ, not ŷ). Projecting onto the rest-frame axis instead
+    // stalls the shoulder whenever elevation and flexion combine.
+    const effectiveAxis = (m: JointMapping): THREE.Vector3 => {
+      const u = axisVec(m.axis);
+      for (const o of ordered) {
+        if (o.axis > m.axis) u.applyAxisAngle(axisVec(o.axis), components.get(o.key)!);
+      }
+      return u;
+    };
+    // Outermost component first (z, then y, then x): projecting the
+    // innermost swing first can park the limb along an axis where the
+    // outer components lose all leverage (e.g. arm pointing straight
+    // forward makes the z projection degenerate).
+    const solveOrder = [...ordered].reverse();
+    for (let pass = 0; pass < 4; pass++) {
+      for (const m of solveOrder) {
+        const dir = computeDir();
+        const u = effectiveAxis(m);
+        const a = dir.clone().addScaledVector(u, -dir.dot(u));
+        const b = targetDir.clone().addScaledVector(u, -targetDir.dot(u));
+        if (a.lengthSq() < 1e-6 || b.lengthSq() < 1e-6) continue;
+        a.normalize();
+        b.normalize();
+        const theta = Math.atan2(u.dot(new THREE.Vector3().crossVectors(a, b)), a.dot(b));
+        const eOld = components.get(m.key)!;
+        const value = clampJointAngle(m.key, wrapPi((eOld + theta - m.restOffset) / m.sign));
+        components.set(m.key, value * m.sign + m.restOffset);
+        outPose[m.key] = value;
+      }
+    }
+  }
 
-    const ez = (outPose[zMap.key] ?? 0) * zMap.sign + zMap.restOffset;
-    const d1 = restDir.clone().applyAxisAngle(new THREE.Vector3(0, 0, 1), ez);
-    const aXZ = new THREE.Vector3(d1.x, 0, d1.z);
-    const bXZ = new THREE.Vector3(targetDir.x, 0, targetDir.z);
-    if (aXZ.lengthSq() > 1e-6 && bXZ.lengthSq() > 1e-6) {
-      aXZ.normalize();
-      bXZ.normalize();
-      const yAxis = new THREE.Vector3(0, 1, 0);
-      const ey = Math.atan2(yAxis.dot(new THREE.Vector3().crossVectors(aXZ, bXZ)), aXZ.dot(bXZ));
-      outPose[yMap.key] = clampJointAngle(yMap.key, wrapPi((ey - yMap.restOffset) / yMap.sign));
+  /**
+   * Single-parameter pointing: like solveJointTarget, but ONLY `key`'s
+   * value may change. The bone's other swing keys stay at their current
+   * values and enter only through the kinematics (their components are
+   * held fixed while the requested component is projected onto the
+   * target direction about its effective axis). One drag handle drives
+   * exactly one pose parameter.
+   */
+  solveKeyPoint(
+    key: string,
+    controlBoneName: string,
+    endBoneName: string,
+    worldTarget: THREE.Vector3,
+    outPose: Record<string, number>,
+  ): void {
+    const bone = this.bones.get(controlBoneName);
+    const endBone = this.bones.get(endBoneName);
+    const rest = this.restQuats.get(controlBoneName);
+    if (!bone || !endBone || !rest || !bone.parent) return;
+
+    const mappings = JOINT_MAP.filter((m) => m.boneName === controlBoneName && !m.twist);
+    const target = mappings.find((m) => m.key === key);
+    if (!target) return;
+
+    const controlPos = _pA.setFromMatrixPosition(bone.matrixWorld);
+    const endPos = _pB.setFromMatrixPosition(endBone.matrixWorld);
+    const targetVec = _yAxis.subVectors(worldTarget, controlPos);
+    const currentVec = _xAxis.subVectors(endPos, controlPos);
+    if (targetVec.lengthSq() < 1e-8 || currentVec.lengthSq() < 1e-8) return;
+
+    const boneWorldQuat = new THREE.Quaternion();
+    bone.getWorldQuaternion(boneWorldQuat);
+    const restDir = currentVec.clone().applyQuaternion(boneWorldQuat.invert()).normalize();
+    const parentWorldQuat = new THREE.Quaternion();
+    bone.parent.getWorldQuaternion(parentWorldQuat);
+    const restWorldQuat = parentWorldQuat.multiply(rest);
+    const targetDir = targetVec.clone().applyQuaternion(restWorldQuat.invert()).normalize();
+
+    const wrapPi = (v: number) => {
+      let a = (v + Math.PI) % (2 * Math.PI);
+      if (a < 0) a += 2 * Math.PI;
+      return a - Math.PI;
+    };
+    const axisVec = (axis: 'x' | 'y' | 'z'): THREE.Vector3 =>
+      axis === 'x' ? new THREE.Vector3(1, 0, 0) : axis === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+    const ordered = [...mappings].sort((a, b) => a.axis.localeCompare(b.axis));
+    const components = new Map<string, number>();
+    for (const m of ordered) {
+      components.set(m.key, (outPose[m.key] ?? 0) * m.sign + m.restOffset);
+    }
+    const computeDir = (): THREE.Vector3 => {
+      const d = restDir.clone();
+      for (const m of ordered) {
+        d.applyAxisAngle(axisVec(m.axis), components.get(m.key)!);
+      }
+      return d;
+    };
+    const u = axisVec(target.axis);
+    for (const o of ordered) {
+      if (o.axis > target.axis) u.applyAxisAngle(axisVec(o.axis), components.get(o.key)!);
+    }
+    for (let pass = 0; pass < 4; pass++) {
+      const dir = computeDir();
+      const a = dir.clone().addScaledVector(u, -dir.dot(u));
+      const b = targetDir.clone().addScaledVector(u, -targetDir.dot(u));
+      if (a.lengthSq() < 1e-6 || b.lengthSq() < 1e-6) break;
+      a.normalize();
+      b.normalize();
+      const theta = Math.atan2(u.dot(new THREE.Vector3().crossVectors(a, b)), a.dot(b));
+      const eOld = components.get(key)!;
+      const value = clampJointAngle(key, wrapPi((eOld + theta - target.restOffset) / target.sign));
+      components.set(key, value * target.sign + target.restOffset);
+      outPose[key] = value;
     }
   }
 }

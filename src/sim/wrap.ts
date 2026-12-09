@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { radiusAt, type BodyPart } from '../body/types';
+import { appendKnot, type KnotKind, type KnotMeta } from './knots';
 
 export type WrapPattern =
   | 'crisscross'
@@ -10,12 +11,18 @@ export type WrapPattern =
   | 'torso_harness'
   | 'arms_torso'
   | 'futomomo'
-  | 'shinju';
+  | 'shinju'
+  | 'takatekote'
+  | 'hishi'
+  | 'mermaid'
+  | 'ebi';
 
 export interface WrapSpec {
   /** Name of the body part to wrap (used for single-part patterns). */
   part: string;
   pattern?: WrapPattern;
+  /** Template knot spliced onto the wrap's tail (single-part helix only). */
+  knot?: KnotKind | 'none';
   turns: number;
   /** Span along the part axis, as fractions of its length. */
   from: number;
@@ -32,6 +39,10 @@ export interface GeneratedWrap {
   tightWorld: Float32Array;
   startPart: BodyPart;
   endPart: BodyPart;
+  /** Every part this wrap was generated against (bind-anchor candidates). */
+  parts: BodyPart[];
+  /** Template-knot metadata when the wrap's tail carries a knot core. */
+  knot?: KnotMeta;
 }
 
 /**
@@ -139,6 +150,7 @@ function generateCrisscross(
     tightWorld: resamplePolyline(tightPts, segmentLength, steps),
     startPart: part,
     endPart: part,
+    parts: [part],
   };
 }
 
@@ -237,6 +249,7 @@ function generateFigure8(
     tightWorld: resamplePolyline(tightPts, segmentLength, steps),
     startPart: partA,
     endPart: partB,
+    parts: [partA, partB],
   };
 }
 
@@ -287,6 +300,7 @@ function generateTorsoHarness(
     tightWorld: resamplePolyline(tightPts, segmentLength, steps),
     startPart: torso,
     endPart: torso,
+    parts: [torso],
   };
 }
 
@@ -345,43 +359,45 @@ function generateArmsTorso(
     tightWorld: resamplePolyline(tightPts, segmentLength, steps),
     startPart: torso,
     endPart: torso,
+    parts: [torso, armL, armR],
   };
 }
 
 /**
- * Futomomo: the shin is folded fully back against the thigh and the rope wraps
- * the two capsules as one bundle. The cross-section loop is an ellipse around
- * the midpoint of the two axes (semi-axis along the separation direction =
- * half separation + mean radius; perpendicular = mean radius), sampled in the
- * thigh's local frame using the shin's actual axis transformed into it, so it
- * follows whatever fold angle the pose currently has. `from`/`to` span the
- * thigh fraction where the bundle is wrapped (near the folded ankle end).
+ * Raw bundle-wrap points around TWO capsules treated as one bundle: at each
+ * height along partA, an ellipse around the midpoint of the two axes
+ * (semi-axis along the separation = half separation + hull radius,
+ * perpendicular = hull radius), sampled in partA's local frame using partB's
+ * actual axis transformed into it. Hull radius is the LARGER capsule radius:
+ * when the axes nearly coincide the bundle is one circle of max(rA, rB).
  */
-function generateFutomomo(
-  thigh: BodyPart,
-  shin: BodyPart,
-  spec: WrapSpec,
+function bundlePoints(
+  partA: BodyPart,
+  partB: BodyPart,
+  tFrom: number,
+  tTo: number,
+  turns: number,
   ropeRadius: number,
   segmentLength: number,
   clearance: number,
-): GeneratedWrap {
-  const invThigh = thigh.matrix.clone().invert();
-  const s0 = new THREE.Vector3(0, 0, 0).applyMatrix4(shin.matrix).applyMatrix4(invThigh);
-  const s1 = new THREE.Vector3(0, shin.length, 0).applyMatrix4(shin.matrix).applyMatrix4(invThigh);
+  interference: number,
+  layer: number,
+): { resting: THREE.Vector3[]; tight: THREE.Vector3[] } {
+  const invA = partA.matrix.clone().invert();
+  const s0 = new THREE.Vector3(0, 0, 0).applyMatrix4(partB.matrix).applyMatrix4(invA);
+  const s1 = new THREE.Vector3(0, partB.length, 0).applyMatrix4(partB.matrix).applyMatrix4(invA);
 
-  const turns = Math.max(1, spec.turns);
-  const totalAngle = turns * Math.PI * 2;
-  const restingPts: THREE.Vector3[] = [];
-  const tightPts: THREE.Vector3[] = [];
-
-  const steps = Math.max(64, Math.round((turns * 0.5) / segmentLength));
+  const totalAngle = Math.max(0.25, turns) * Math.PI * 2;
+  const resting: THREE.Vector3[] = [];
+  const tight: THREE.Vector3[] = [];
+  const steps = Math.max(32, Math.round((Math.max(0.25, turns) * 0.5) / segmentLength));
   for (let s = 0; s <= steps; s++) {
     const u = s / steps;
-    const t = spec.from + (spec.to - spec.from) * u;
+    const t = tFrom + (tTo - tFrom) * u;
     const phi = u * totalAngle;
-    const y = t * thigh.length;
+    const y = t * partA.length;
 
-    // Shin centre at the same height along the thigh (its axis, in thigh space).
+    // PartB centre at the same height along partA (its axis, in partA space).
     const sy = THREE.MathUtils.clamp((y - s0.y) / (s1.y - s0.y || 1e-6), 0, 1);
     const cSx = s0.x + (s1.x - s0.x) * sy;
     const cSz = s0.z + (s1.z - s0.z) * sy;
@@ -392,33 +408,119 @@ function generateFutomomo(
     const midX = cSx / 2;
     const midZ = cSz / 2;
 
-    // Hull radius follows the LARGER capsule: when the fold is tight the axes
-    // nearly coincide and the bundle is one circle of max(rT, rS), not the mean.
-    const rHull = Math.max(radiusAt(thigh, t), radiusAt(shin, sy));
-    const aBase = sep / 2 + rHull + ropeRadius;
-    const bBase = rHull + ropeRadius;
-    const c = Math.cos(phi);
-    const sn = Math.sin(phi);
-
-    const point = (a: number, b: number) =>
-      new THREE.Vector3(
-        midX + e1x * a * c - e1z * b * sn,
+    // The bundle cross-section is the convex hull of the two circles — a
+    // stadium (two arcs + two tangent lines), NOT an ellipse: an ellipse
+    // with semi-axes (sep/2 + r, r) cuts inside the far circle near the
+    // diagonal corners (the mermaid wrap sank ~10mm into the far thigh).
+    const rHull = Math.max(radiusAt(partA, t), radiusAt(partB, sy));
+    const phase = (phi / (Math.PI * 2)) % 1;
+    const point = (r: number) => {
+      const rr = Math.max(0.01, r);
+      const perimeter = 2 * sep + 2 * Math.PI * rr;
+      let d = phase * perimeter;
+      let x2 = 0;
+      let z2 = 0;
+      if (d < sep) {
+        // Top tangent line, A -> B.
+        x2 = -sep / 2 + d;
+        z2 = rr;
+      } else if (d < sep + Math.PI * rr) {
+        // Arc around B, top -> bottom through the outer side.
+        const theta = Math.PI / 2 - (d - sep) / rr;
+        x2 = sep / 2 + rr * Math.cos(theta);
+        z2 = rr * Math.sin(theta);
+      } else if (d < 2 * sep + Math.PI * rr) {
+        // Bottom tangent line, B -> A.
+        d -= sep + Math.PI * rr;
+        x2 = sep / 2 - d;
+        z2 = -rr;
+      } else {
+        // Arc around A, bottom -> top through the outer side.
+        d -= 2 * sep + Math.PI * rr;
+        const theta = -Math.PI / 2 - d / rr;
+        x2 = -sep / 2 + rr * Math.cos(theta);
+        z2 = rr * Math.sin(theta);
+      }
+      return new THREE.Vector3(
+        midX + e1x * x2 - e1z * z2,
         y,
-        midZ + e1z * a * c + e1x * b * sn,
-      ).applyMatrix4(thigh.matrix);
+        midZ + e1z * x2 + e1x * z2,
+      ).applyMatrix4(partA.matrix);
+    };
 
-    restingPts.push(point(aBase + clearance, bBase + clearance));
-    tightPts.push(point(Math.max(0.01, aBase - spec.interference), Math.max(0.01, bBase - spec.interference)));
+    const rBase = rHull + ropeRadius + layer;
+    resting.push(point(rBase + clearance));
+    tight.push(point(rBase - interference));
   }
+  return { resting, tight };
+}
 
+function finishWrap(
+  restingPts: THREE.Vector3[],
+  tightPts: THREE.Vector3[],
+  segmentLength: number,
+  startPart: BodyPart,
+  endPart: BodyPart,
+  parts: BodyPart[],
+): GeneratedWrap {
   const restingWorld = resamplePolyline(restingPts, segmentLength);
   const stepsOut = restingWorld.length / 3 - 1;
   return {
     restingWorld,
     tightWorld: resamplePolyline(tightPts, segmentLength, stepsOut),
-    startPart: thigh,
-    endPart: thigh,
+    startPart,
+    endPart,
+    parts,
   };
+}
+
+/**
+ * Futomomo: the shin is folded fully back against the thigh and the rope wraps
+ * the two capsules as one bundle. `from`/`to` span the thigh fraction where
+ * the bundle is wrapped (near the folded ankle end).
+ */
+function generateFutomomo(
+  thigh: BodyPart,
+  shin: BodyPart,
+  spec: WrapSpec,
+  ropeRadius: number,
+  segmentLength: number,
+  clearance: number,
+): GeneratedWrap {
+  const pts = bundlePoints(
+    thigh, shin, spec.from, spec.to, spec.turns, ropeRadius, segmentLength, clearance, spec.interference, 0,
+  );
+  return finishWrap(pts.resting, pts.tight, segmentLength, thigh, thigh, [thigh, shin]);
+}
+
+/**
+ * Mermaid tie: both legs bound together as one bundle, wrapped continuously
+ * from the thighs down the shins. Two bundle sections (thigh pair, shin
+ * pair) concatenated into a single descending path.
+ */
+function generateMermaid(
+  parts: readonly BodyPart[],
+  spec: WrapSpec,
+  ropeRadius: number,
+  segmentLength: number,
+  clearance: number,
+): GeneratedWrap {
+  const find = (name: string) => parts.find((p) => p.name === name)!;
+  const turns = Math.max(1, spec.turns);
+  const thighPts = bundlePoints(
+    find('thighL'), find('thighR'), 0.12, 0.92, turns / 2, ropeRadius, segmentLength, clearance, spec.interference, 0,
+  );
+  const shinPts = bundlePoints(
+    find('shinL'), find('shinR'), 0.08, 0.92, turns / 2, ropeRadius, segmentLength, clearance, spec.interference, ropeRadius * 0.4,
+  );
+  const resting = [...thighPts.resting, ...shinPts.resting.slice(1)];
+  const tight = [...thighPts.tight, ...shinPts.tight.slice(1)];
+  return finishWrap(resting, tight, segmentLength, find('thighL'), find('shinL'), [
+    find('thighL'),
+    find('thighR'),
+    find('shinL'),
+    find('shinR'),
+  ]);
 }
 
 /**
@@ -434,11 +536,14 @@ function generateShinju(
   ropeRadius: number,
   segmentLength: number,
   clearance: number,
+  stemSign: 1 | -1 = 1,
+  topBandFrom = 0.6,
+  bottomBandTo = 0.4,
 ): GeneratedWrap {
   const turns = Math.max(1, spec.turns);
   const span = spec.to - spec.from;
-  const bandTop: [number, number] = [spec.from + span * 0.6, spec.to];
-  const bandBottom: [number, number] = [spec.from, spec.from + span * 0.4];
+  const bandTop: [number, number] = [spec.from + span * topBandFrom, spec.to];
+  const bandBottom: [number, number] = [spec.from, spec.from + span * bottomBandTo];
   const restingPts: THREE.Vector3[] = [];
   const tightPts: THREE.Vector3[] = [];
 
@@ -446,16 +551,17 @@ function generateShinju(
     const baseR = radiusAt(torso, t) + ropeRadius + layer;
     return { rx: baseR * 1.32, rz: baseR * 0.92 };
   };
-  // Bands are wound DOWNWARD and phased to start/end at the front (+Z,
-  // angle PI/2), so the front stems join them with no diagonal chords —
-  // a chorded transition once cut across the chest and blew up the settle.
+  // Bands are wound DOWNWARD and phased to start/end at the stem side
+  // (+Z front for shinju, -Z back for takatekote), so the stems join them
+  // with no diagonal chords — a chorded transition once cut across the
+  // chest and blew up the settle.
   const pushBand = (band: [number, number], layer: number) => {
     const steps = Math.max(32, Math.round((turns * 0.7) / segmentLength));
     for (let s = 0; s <= steps; s++) {
       if (s === 0 && restingPts.length > 0) continue;
       const u = s / steps;
       const t = band[1] + (band[0] - band[1]) * u;
-      const angle = Math.PI / 2 + u * turns * Math.PI * 2;
+      const angle = (stemSign * Math.PI) / 2 + u * turns * Math.PI * 2;
       const { rx, rz } = radii(t, layer);
       const y = t * torso.length;
       const c = Math.cos(angle);
@@ -476,8 +582,10 @@ function generateShinju(
       const t = tFrom + (tTo - tFrom) * (s / steps);
       const { rz } = radii(t, layer);
       const y = t * torso.length;
-      restingPts.push(new THREE.Vector3(0, y, rz + clearance).applyMatrix4(torso.matrix));
-      tightPts.push(new THREE.Vector3(0, y, Math.max(0.01, rz - spec.interference)).applyMatrix4(torso.matrix));
+      restingPts.push(new THREE.Vector3(0, y, stemSign * (rz + clearance)).applyMatrix4(torso.matrix));
+      tightPts.push(
+        new THREE.Vector3(0, y, stemSign * Math.max(0.01, rz - spec.interference)).applyMatrix4(torso.matrix),
+      );
     }
   };
 
@@ -493,7 +601,54 @@ function generateShinju(
     tightWorld: resamplePolyline(tightPts, segmentLength, stepsOut),
     startPart: torso,
     endPart: torso,
+    parts: [torso],
   };
+}
+
+/**
+ * Hishi karada (tortoiseshell / diamond body harness): two elliptical helix
+ * passes over the torso in opposite angular directions, so the strands cross
+ * in diamonds front and back. Same ellipse family as the torso harness.
+ */
+function generateHishi(
+  torso: BodyPart,
+  spec: WrapSpec,
+  ropeRadius: number,
+  segmentLength: number,
+  clearance: number,
+): GeneratedWrap {
+  const turns = Math.max(1, spec.turns);
+  const totalAngle = turns * Math.PI * 2;
+  const restingPts: THREE.Vector3[] = [];
+  const tightPts: THREE.Vector3[] = [];
+
+  const samplePass = (forward: boolean, layer: number) => {
+    const steps = Math.max(48, Math.round((turns * 0.7) / segmentLength));
+    for (let s = 0; s <= steps; s++) {
+      if (!forward && s === 0) continue;
+      const u = s / steps;
+      const t = forward ? spec.from + (spec.to - spec.from) * u : spec.to + (spec.from - spec.to) * u;
+      const angle = forward ? u * totalAngle : totalAngle * (1 - u);
+      const baseR = radiusAt(torso, t) + ropeRadius + layer;
+      const rx = baseR * 1.32;
+      const rz = baseR * 0.92;
+      const y = t * torso.length;
+      const c = Math.cos(angle);
+      const sn = Math.sin(angle);
+      restingPts.push(new THREE.Vector3((rx + clearance) * c, y, (rz + clearance) * sn).applyMatrix4(torso.matrix));
+      tightPts.push(
+        new THREE.Vector3(
+          Math.max(0.01, rx - spec.interference) * c,
+          y,
+          Math.max(0.01, rz - spec.interference) * sn,
+        ).applyMatrix4(torso.matrix),
+      );
+    }
+  };
+
+  samplePass(true, 0);
+  samplePass(false, ropeRadius * 0.4);
+  return finishWrap(restingPts, tightPts, segmentLength, torso, torso, [torso]);
 }
 
 /**
@@ -531,6 +686,22 @@ export function generateWrap(
   if (pattern === 'shinju') {
     return generateShinju(findPart('torso'), spec, ropeRadius, segmentLength, clearance);
   }
+  if (pattern === 'takatekote') {
+    // TK chest structure: two close bands over the upper chest with the stem
+    // at the BACK centre (the forearms it anchors live behind the back).
+    return generateShinju(findPart('torso'), spec, ropeRadius, segmentLength, clearance, -1, 0.5, 0.42);
+  }
+  if (pattern === 'ebi') {
+    // The ebi's chest anchor is a shinju-style harness; the fold itself is
+    // enforced by the ebi ties (ankles to chest), registered by the app.
+    return generateShinju(findPart('torso'), spec, ropeRadius, segmentLength, clearance);
+  }
+  if (pattern === 'hishi') {
+    return generateHishi(findPart('torso'), spec, ropeRadius, segmentLength, clearance);
+  }
+  if (pattern === 'mermaid') {
+    return generateMermaid(parts, spec, ropeRadius, segmentLength, clearance);
+  }
   if (pattern === 'torso_harness') {
     return generateTorsoHarness(findPart('torso'), spec, ropeRadius, segmentLength, clearance);
   }
@@ -553,10 +724,36 @@ export function generateWrap(
 
   const restingLocal = wrapPath(part, spec, ropeRadius, segmentLength, clearance);
   const tightLocal = wrapPath(part, spec, ropeRadius, segmentLength, -spec.interference);
+  if (spec.knot && spec.knot !== 'none') {
+    const toVec = (arr: Float32Array): THREE.Vector3[] => {
+      const out: THREE.Vector3[] = [];
+      for (let i = 0; i < arr.length; i += 3) out.push(new THREE.Vector3(arr[i], arr[i + 1], arr[i + 2]));
+      return out;
+    };
+    const toArr = (pts: THREE.Vector3[]): Float32Array => {
+      const out = new Float32Array(pts.length * 3);
+      pts.forEach((p, i) => {
+        out[i * 3] = p.x;
+        out[i * 3 + 1] = p.y;
+        out[i * 3 + 2] = p.z;
+      });
+      return out;
+    };
+    const knotted = appendKnot(part, spec, spec.knot, ropeRadius, segmentLength, toVec(tightLocal), toVec(restingLocal));
+    return {
+      restingWorld: localPointsToWorld(part, toArr(knotted.rest)),
+      tightWorld: localPointsToWorld(part, toArr(knotted.tight)),
+      startPart: part,
+      endPart: part,
+      parts: [part],
+      knot: knotted.meta,
+    };
+  }
   return {
     restingWorld: localPointsToWorld(part, restingLocal),
     tightWorld: localPointsToWorld(part, tightLocal),
     startPart: part,
     endPart: part,
+    parts: [part],
   };
 }

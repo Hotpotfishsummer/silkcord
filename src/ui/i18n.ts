@@ -13,6 +13,13 @@ export interface I18nMessages {
     wristsFigure8: string;
     thighsFigure8: string;
     torsoHelix: string;
+    futomomoPreset: string;
+    shinjuPreset: string;
+    takatekotePreset: string;
+    hishiPreset: string;
+    mermaidPreset: string;
+    ebiPreset: string;
+    hogtiePreset: string;
   };
   resetCamera: string;
   controlsHint: string;
@@ -25,6 +32,26 @@ export interface I18nMessages {
   pressureMid: string;
   pressureHigh: string;
   collisionWarningTitle: string;
+  knotTitle: string;
+  knotStates: Record<string, string>;
+  romTitle: string;
+  reportTitle: string;
+  report: {
+    overallOk: string;
+    overallNote: string;
+    overallWarn: string;
+    pressure: string;
+    knotLocked: string;
+    knotFriction: string;
+    knotSlipping: string;
+    knotNone: string;
+    penetration: string;
+    tie: string;
+    selfCollision: string;
+    noRopes: string;
+    pressureBands: Record<string, string>;
+  };
+  romNone: string;
   guiTitle: string;
   folders: {
     wrap: string;
@@ -34,6 +61,7 @@ export interface I18nMessages {
   };
   labels: {
     pattern: string;
+    knot: string;
     part: string;
     turns: string;
     from: string;
@@ -50,6 +78,8 @@ export interface I18nMessages {
     showPressure: string;
     clothPreset: string;
     demoCorset: string;
+    measureRom: string;
+    validateReport: string;
     raiseArm: string;
     wristsFront: string;
     resetPose: string;
@@ -57,6 +87,7 @@ export interface I18nMessages {
   };
   tooltips: {
     pattern: string;
+    knot: string;
     part: string;
     turns: string;
     from: string;
@@ -71,6 +102,7 @@ export interface I18nMessages {
     showJointHandles: string;
   };
   patterns: Record<string, string>;
+  knots: Record<string, string>;
   parts: Record<string, string>;
   clothPresets: Record<string, string>;
   poseKeys: Record<string, string>;
@@ -89,6 +121,13 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       wristsFigure8: '双腕 8 字绑',
       thighsFigure8: '双腿 8 字绑',
       torsoHelix: '躯干螺旋绑',
+      futomomoPreset: '太股缚',
+      shinjuPreset: '真珠缚',
+      takatekotePreset: '高手小手缚',
+      hishiPreset: '龟甲缚',
+      mermaidPreset: '人鱼缚',
+      ebiPreset: '海老缚',
+      hogtiePreset: '驷马缚（组合）',
     },
     resetCamera: '重置视角',
     controlsHint: '拖拽关节调姿势 · 空白处左键旋转 · 右键平移 · 滚轮缩放',
@@ -101,6 +140,32 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
     pressureMid: '≈4.9 kPa 中等',
     pressureHigh: '9.8 kPa+ 高压',
     collisionWarningTitle: '肢体穿透警告',
+    knotTitle: '绳结状态',
+    knotStates: { locked: '已锁定', 'friction-held': '摩擦保持', slipping: '正在滑脱' },
+    romTitle: '剩余活动范围',
+    reportTitle: '验证报告',
+    report: {
+      overallOk: '总体：通过',
+      overallNote: '总体：有注意事项',
+      overallWarn: '总体：有警告',
+      pressure: '峰值压力 {peak} kPa（{band}）',
+      knotLocked: '绳结 {kind}：已锁定（{latched}/{locking}）',
+      knotFriction: '绳结 {kind}：仅摩擦保持，最大滑移 {slip} mm',
+      knotSlipping: '绳结 {kind}：正在滑脱，最大滑移 {slip} mm',
+      knotNone: '无收尾绳结：仅靠摩擦与绑附保持',
+      penetration: '最大压入深度 {mm} mm',
+      tie: '连接约束：最差残余 {mm} mm（共 {count} 条）',
+      selfCollision: '自碰撞：{a} ↔ {b} · {mm} mm',
+      noRopes: '当前没有绳索',
+      pressureBands: {
+        light: '轻压带',
+        comfort: '舒适带',
+        'above-comfort': '超出舒适带',
+        discomfort: '不适带',
+        high: '过高',
+      },
+    },
+    romNone: '当前无约束限制（90° 内）',
     guiTitle: '仿真参数控制',
     folders: {
       wrap: '缠绕设置（需重建绳索）',
@@ -110,6 +175,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
     },
     labels: {
       pattern: '缠绕模式',
+      knot: '收尾绳结',
       part: '目标部位',
       turns: '缠绕圈数',
       from: '起始位置',
@@ -126,6 +192,8 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       showPressure: '显示压力热力图',
       clothPreset: '布料服装',
       demoCorset: '演示：束腰布带 + 绳索耦合',
+      measureRom: '测量剩余活动范围',
+      validateReport: '生成验证报告',
       raiseArm: '预设：抬起左臂',
       wristsFront: '预设：双手前伸',
       resetPose: '重置默认姿态',
@@ -133,6 +201,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
     },
     tooltips: {
       pattern: '选择绳索的缠绕几何路径',
+      knot: '在绳尾拼接模板绳结（仅单部位螺旋缠绕）：云雀结较弱、双半结最牢',
       part: '单部位缠绕模式下绑定的身体部位',
       turns: '沿目标部位缠绕的圈数',
       from: '沿骨骼轴向的起始比例 (0~0.9)',
@@ -156,6 +225,16 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       arms_torso: '双臂+躯干连绑 (Arms & Torso)',
       futomomo: '太股缚 (Futomomo)',
       shinju: '真珠缚 (Shinju)',
+      takatekote: '高手小手缚 (TK)',
+      hishi: '龟甲缚 (Hishi)',
+      mermaid: '人鱼缚 (Mermaid)',
+      ebi: '海老缚（虾缚）',
+    },
+    knots: {
+      none: '无结（仅重叠收尾）',
+      lark: '云雀结 (Lark\u2019s Head)',
+      hitch: '半结锁 (Half Hitch)',
+      hitch2: '双半结锁 (Two Half Hitches)',
     },
     parts: {
       torso: '躯干',
@@ -177,25 +256,43 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       shoulderL: '左肩外展',
       shoulderL_fwd: '左肩前屈',
       elbowL: '左肘弯曲',
+      shoulderL_rot: '左肩旋转（+内旋）',
+      elbowL_rot: '左前臂旋转（+旋前）',
       shoulderR: '右肩外展',
       shoulderR_fwd: '右肩前屈',
       elbowR: '右肘弯曲',
+      shoulderR_rot: '右肩旋转（+内旋）',
+      elbowR_rot: '右前臂旋转（+旋前）',
       hipL: '左髋屈曲',
+      hipL_abd: '左髋外展（+）/内收',
       kneeL: '左膝弯曲',
+      hipL_rot: '左髋旋转（+内旋）',
       hipR: '右髋屈曲',
+      hipR_abd: '右髋外展（+）/内收',
       kneeR: '右膝弯曲',
+      hipR_rot: '右髋旋转（+内旋）',
       spine: '脊柱前倾',
     },
     jointHandles: {
       spine: '胸部 · 拖动调整脊柱前倾',
-      shoulderL: '左肘 · 拖动调整左肩/上臂',
+      shoulderL: '左肘 · 只调左肩外展（蓝点）',
+      shoulderL_fwd: '左肩前屈 · 只调前屈/后伸（蓝点，肘旁）',
       elbowL: '左腕 · 拖动弯曲左肘',
-      shoulderR: '右肘 · 拖动调整右肩/上臂',
+      shoulderR: '右肘 · 只调右肩外展（蓝点）',
+      shoulderR_fwd: '右肩前屈 · 只调前屈/后伸（蓝点，肘旁）',
       elbowR: '右腕 · 拖动弯曲右肘',
-      hipL: '左膝 · 拖动调整左髋/大腿',
+      hipL: '左膝 · 只调左髋屈曲（蓝点）',
+      hipL_abd: '左髋外展 · 只调外展/内收（蓝点，膝旁）',
       kneeL: '左踝 · 拖动弯曲左膝',
-      hipR: '右膝 · 拖动调整右髋/大腿',
+      hipR: '右膝 · 只调右髋屈曲（蓝点）',
+      hipR_abd: '右髋外展 · 只调外展/内收（蓝点，膝旁）',
       kneeR: '右踝 · 拖动弯曲右膝',
+      shoulderL_rot: '左肩旋转 · 绕上臂轴拖动（紫点）',
+      shoulderR_rot: '右肩旋转 · 绕上臂轴拖动（紫点）',
+      elbowL_rot: '左前臂旋转 · 绕前臂轴拖动（紫点）',
+      elbowR_rot: '右前臂旋转 · 绕前臂轴拖动（紫点）',
+      hipL_rot: '左髋旋转 · 绕大腿轴拖动（紫点）',
+      hipR_rot: '右髋旋转 · 绕大腿轴拖动（紫点）',
     },
   },
   en: {
@@ -209,6 +306,13 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       wristsFigure8: 'Figure-8 Wrists',
       thighsFigure8: 'Figure-8 Thighs',
       torsoHelix: 'Torso Helix',
+      futomomoPreset: 'Futomomo',
+      shinjuPreset: 'Shinju',
+      takatekotePreset: 'Takatekote (TK)',
+      hishiPreset: 'Hishi',
+      mermaidPreset: 'Mermaid Tie',
+      ebiPreset: 'Ebi (Shrimp)',
+      hogtiePreset: 'Hogtie (Combo)',
     },
     resetCamera: 'Reset View',
     controlsHint: 'Drag joints to pose · Orbit: Left-drag · Pan: Right-drag · Zoom: Scroll',
@@ -221,6 +325,32 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
     pressureMid: '≈4.9 kPa Medium',
     pressureHigh: '9.8 kPa+ High',
     collisionWarningTitle: 'Limb Penetration Warning',
+    knotTitle: 'Knot Status',
+    knotStates: { locked: 'Locked', 'friction-held': 'Friction-held', slipping: 'Slipping' },
+    romTitle: 'Remaining Range of Motion',
+    reportTitle: 'Validation Report',
+    report: {
+      overallOk: 'Overall: Pass',
+      overallNote: 'Overall: Notes',
+      overallWarn: 'Overall: Warnings',
+      pressure: 'Peak pressure {peak} kPa ({band})',
+      knotLocked: 'Knot {kind}: locked ({latched}/{locking})',
+      knotFriction: 'Knot {kind}: friction-held only, max slip {slip} mm',
+      knotSlipping: 'Knot {kind}: slipping, max slip {slip} mm',
+      knotNone: 'No finishing knot: held by friction and binding only',
+      penetration: 'Max indentation {mm} mm',
+      tie: 'Connector ties: worst residual {mm} mm ({count} ties)',
+      selfCollision: 'Self-collision: {a} ↔ {b} · {mm} mm',
+      noRopes: 'No ropes in the scene',
+      pressureBands: {
+        light: 'light',
+        comfort: 'comfort band',
+        'above-comfort': 'above comfort',
+        discomfort: 'discomfort band',
+        high: 'high',
+      },
+    },
+    romNone: 'No constraint limits movement (within 90°)',
     guiTitle: 'XPBD Tie Simulator',
     folders: {
       wrap: 'Wrap (requires rebuild)',
@@ -230,6 +360,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
     },
     labels: {
       pattern: 'Pattern',
+      knot: 'Finishing Knot',
       part: 'Body Part',
       turns: 'Turns',
       from: 'Start (from)',
@@ -246,6 +377,8 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       showPressure: 'Pressure Heatmap',
       clothPreset: 'Garment',
       demoCorset: 'Demo: Cinched Corset + Rope',
+      measureRom: 'Measure Remaining ROM',
+      validateReport: 'Build Validation Report',
       raiseArm: 'Demo: Raise Left Arm',
       wristsFront: 'Demo: Wrists Front',
       resetPose: 'Reset Pose',
@@ -253,6 +386,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
     },
     tooltips: {
       pattern: 'Geometric wrapping pattern around the body',
+      knot: 'Template knot spliced onto the rope tail (single-part helix only): lark\u2019s head is weaker, two half hitches lock hardest',
       part: 'Target body segment for single-part patterns',
       turns: 'Number of turns along the segment',
       from: 'Normalized start position along segment (0–0.9)',
@@ -276,6 +410,16 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       arms_torso: 'Arms & Torso',
       futomomo: 'Futomomo',
       shinju: 'Shinju',
+      takatekote: 'Takatekote (TK)',
+      hishi: 'Hishi (Tortoiseshell)',
+      mermaid: 'Mermaid Tie',
+      ebi: 'Ebi (Shrimp Tie)',
+    },
+    knots: {
+      none: 'None (overlap only)',
+      lark: 'Lark\u2019s Head',
+      hitch: 'Half Hitch',
+      hitch2: 'Two Half Hitches',
     },
     parts: {
       torso: 'Torso',
@@ -297,25 +441,43 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       shoulderL: 'L Shoulder Abduct',
       shoulderL_fwd: 'L Shoulder Forward',
       elbowL: 'L Elbow Bend',
+      shoulderL_rot: 'L Shoulder Rotation (+internal)',
+      elbowL_rot: 'L Forearm Rotation (+pronation)',
       shoulderR: 'R Shoulder Abduct',
       shoulderR_fwd: 'R Shoulder Forward',
       elbowR: 'R Elbow Bend',
+      shoulderR_rot: 'R Shoulder Rotation (+internal)',
+      elbowR_rot: 'R Forearm Rotation (+pronation)',
       hipL: 'L Hip Flex',
+      hipL_abd: 'L Hip Abduct (+)/Adduct',
       kneeL: 'L Knee Bend',
+      hipL_rot: 'L Hip Rotation (+internal)',
       hipR: 'R Hip Flex',
+      hipR_abd: 'R Hip Abduct (+)/Adduct',
       kneeR: 'R Knee Bend',
+      hipR_rot: 'R Hip Rotation (+internal)',
       spine: 'Spine Bend',
     },
     jointHandles: {
       spine: 'Chest · Drag to bend spine',
-      shoulderL: 'L Elbow · Drag to move L shoulder',
+      shoulderL: 'L Elbow · L shoulder abduction only (blue)',
+      shoulderL_fwd: 'L Shoulder Flexion only (blue, beside elbow)',
       elbowL: 'L Wrist · Drag to bend L elbow',
-      shoulderR: 'R Elbow · Drag to move R shoulder',
+      shoulderR: 'R Elbow · R shoulder abduction only (blue)',
+      shoulderR_fwd: 'R Shoulder Flexion only (blue, beside elbow)',
       elbowR: 'R Wrist · Drag to bend R elbow',
-      hipL: 'L Knee · Drag to move L hip',
+      hipL: 'L Knee · L hip flexion only (blue)',
+      hipL_abd: 'L Hip Abduction only (blue, beside knee)',
       kneeL: 'L Ankle · Drag to bend L knee',
-      hipR: 'R Knee · Drag to move R hip',
+      hipR: 'R Knee · R hip flexion only (blue)',
+      hipR_abd: 'R Hip Abduction only (blue, beside knee)',
       kneeR: 'R Ankle · Drag to bend R knee',
+      shoulderL_rot: 'L Shoulder Rotation · Drag around the upper arm (violet)',
+      shoulderR_rot: 'R Shoulder Rotation · Drag around the upper arm (violet)',
+      elbowL_rot: 'L Forearm Rotation · Drag around the forearm (violet)',
+      elbowR_rot: 'R Forearm Rotation · Drag around the forearm (violet)',
+      hipL_rot: 'L Hip Rotation · Drag around the thigh (violet)',
+      hipR_rot: 'R Hip Rotation · Drag around the thigh (violet)',
     },
   },
 };
