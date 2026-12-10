@@ -78,7 +78,17 @@ export async function probeGpuCapabilities(renderer: THREE.WebGLRenderer): Promi
   const nav = navigator as unknown as GpuNavigator;
   if (nav.gpu) {
     try {
-      const adapter = await nav.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      // Same retry chain as SoftTissueGpuAccelerator.create: some drivers
+      // return null for 'high-performance' but still offer a fallback.
+      let adapter: GpuAdapterLike | null = null;
+      for (const opts of [
+        { powerPreference: 'high-performance' },
+        undefined,
+        { powerPreference: 'low-power' },
+      ] as ({ powerPreference?: 'high-performance' | 'low-power' } | undefined)[]) {
+        adapter = await nav.gpu.requestAdapter(opts);
+        if (adapter) break;
+      }
       if (adapter) {
         webgpuAvailable = true;
         const info = adapter.info;

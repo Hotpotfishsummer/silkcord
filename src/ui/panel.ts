@@ -118,6 +118,8 @@ export interface PanelHandle {
    * Pass allowed=null to restore the full part list.
    */
   setPartConstraints: (allowed: readonly string[] | null, fixed: boolean) => void;
+  /** Torso shape sliders only apply to the procedural body; disable elsewhere. */
+  setTorsoShapeEnabled: (enabled: boolean) => void;
   /** Adds (or replaces, by name) a custom binding in the library and persists it. */
   addCustomPath: (path: RopePath) => void;
   /** Syncs the node/span inspector fields from the path editor's selection. */
@@ -743,6 +745,14 @@ export function buildPanel(
       partAllowed = allowed;
       partFixed = fixed;
       setLang(currentLang);
+    },
+    // Torso shape sliders only reshape the PROCEDURAL body; outside that
+    // mode they are inert, so disable them instead of looking broken.
+    setTorsoShapeEnabled: (enabled: boolean) => {
+      for (const c of [torsoBustCtrl, torsoWaistCtrl, torsoHipsCtrl, torsoThighCtrl]) {
+        if (enabled) c.enable();
+        else c.disable();
+      }
     },
     addCustomPath: (pathData) => {
       addCustomPathInternal(pathData);

@@ -295,6 +295,10 @@ let cloth: Cloth | null = null;
 let clothView: ClothView | null = null;
 /** Fixed steps since the GPU accelerator last delivered a fresh frame. */
 let gpuStaleSteps = 0;
+/** Why GPU compute fell back to CPU (null while GPU is in use). Kept so the
+ * status line keeps showing the reason instead of syncTissueParams
+ * overwriting it with the generic WebGL line on the next slider input. */
+let gpuFallbackReason: string | null = null;
 
 function rebuildCloth(): void {
   if (clothView) {
@@ -353,11 +357,14 @@ function syncTissueParams(): void {
   vrmSoftTissueView.setMode(settings.tissueView);
   procSoftTissueView.setMode(settings.tissueView);
   const accel = activeGpuAccel();
+  if (settings.gpuCompute) gpuFallbackReason = null; // (re-)enabled: retry GPU
   if (settings.gpuCompute && !accel) {
     settings.gpuCompute = false;
+    gpuFallbackReason = 'WebGPU unavailable for this body mode';
   }
-  settings.gpuStatus =
-    settings.gpuCompute && accel
+  settings.gpuStatus = gpuFallbackReason
+    ? `CPU Fallback (${gpuFallbackReason})`
+    : settings.gpuCompute && accel
       ? `WebGPU Compute · ${accel.adapterName}`
       : `${gpuCaps.webgl2 ? 'WebGL2' : 'WebGL'} GPU Shader · ${gpuCaps.webglRenderer}`;
   panel.updateDisplay();
@@ -392,6 +399,7 @@ function applyBodyMode(): void {
   }
   gpuStaleSteps = 0;
   syncTissueParams();
+  panel.setTorsoShapeEnabled(isProc);
   rebuildCloth();
   rebuild();
 }
@@ -1004,16 +1012,22 @@ function stepActiveSoftTissue(
       // driver failure). The tissue would sit frozen at its rest shape —
       // no sag, no jiggle, no rope indentation — with no error surfaced.
       // Fall back to the CPU solver, which continues from the last
-      // delivered positions, and say so on the status line.
+      // delivered positions, and say so on the status line. The CPU solver
+      // cannot sustain the 120 Hz target (two step calls per frame), so
+      // drop back to 60 Hz where it runs at its designed rate.
+      gpuFallbackReason = 'GPU readback stalled';
       settings.gpuCompute = false;
-      settings.gpuStatus = 'CPU Fallback (GPU readback stalled)';
+      settings.targetFps = '60';
+      settings.gpuStatus = `CPU Fallback (${gpuFallbackReason})`;
       gpuStaleSteps = 0;
       panel.updateDisplay();
     }
   } else {
     if (settings.gpuCompute && accel && !accel.isHealthy) {
+      gpuFallbackReason = accel.errorReason || 'WebGPU error';
       settings.gpuCompute = false;
-      settings.gpuStatus = `CPU Fallback (${accel.errorReason || 'WebGPU error'})`;
+      settings.targetFps = '60';
+      settings.gpuStatus = `CPU Fallback (${gpuFallbackReason})`;
       panel.updateDisplay();
     }
     tissueControls.applyActiveForce();

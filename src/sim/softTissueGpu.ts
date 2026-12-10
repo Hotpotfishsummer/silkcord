@@ -1,5 +1,5 @@
 import type { ProceduralMeshData } from '../body/proceduralTorso';
-import type { GpuBufferLike, GpuDeviceLike, GpuNavigator } from '../render/gpuContext';
+import type { GpuAdapterLike, GpuBufferLike, GpuDeviceLike, GpuNavigator } from '../render/gpuContext';
 import type { SoftTissueConfig, TissueRopeSource } from './softTissue';
 
 const USAGE_MAP_READ = 0x0001;
@@ -419,7 +419,18 @@ export class SoftTissueGpuAccelerator {
     const nav = typeof navigator !== 'undefined' ? (navigator as unknown as GpuNavigator) : null;
     if (!nav?.gpu) return null;
     try {
-      const adapter = await nav.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      // Some drivers return null for 'high-performance' when the discrete
+      // GPU is blocklisted/disabled even though a fallback adapter exists —
+      // retry without a preference (and then low-power) before giving up.
+      let adapter: GpuAdapterLike | null = null;
+      for (const opts of [
+        { powerPreference: 'high-performance' },
+        undefined,
+        { powerPreference: 'low-power' },
+      ] as ({ powerPreference?: 'high-performance' | 'low-power' } | undefined)[]) {
+        adapter = await nav.gpu.requestAdapter(opts);
+        if (adapter) break;
+      }
       if (!adapter) return null;
       const device = await adapter.requestDevice();
       const info = adapter.info;
