@@ -82,6 +82,27 @@ silkcord 前几轮调研已验证的项目。每条注明「对我们有什么�
   可补 z-buffer 覆盖探针的背向盲区；隐藏被覆盖皮肤登记为可选
   渲染模式（默认不开，压力可视化需要完整皮肤）。
 
+### FORCE (force-gpu) — https://github.com/rock-biter/force
+- WebGPU-first 物理引擎（刚体/粒子/绳/布/软体统一粒子系统，MIT，
+  v0.2.1 早期）。详见同目录 `force-gpu/ANALYSIS.md`。
+- **对我们**：架构参照——与渲染器共享同一 GPU device 零拷贝
+  （对照我们 WebGPU 组织 + WebGL 渲染 + CPU 布料靠读回同步的
+  滞后来源）、粒子空间排序、prepare/add/remove 槽位复用、
+  tie() 跨体弹簧。无网格碰撞无测量输出，不引入依赖。
+
+### Knots Made Easy — https://knots-made-easy.pages.dev/
+- 模拟绳索逐步自系 10 种结的教学站（拉点编排 + 物理跟随）。
+  详见同目录 `knots-made-easy/ANALYSIS.md`。
+- **对我们**：编排式系结方法论；方结 6 步、丁香结 7 步的拆解
+  与 Animated Knots 交叉核对我们待定的方结/外科结模板手性。
+
+### 04-tangle — https://github.com/acher249/codevember-2026/tree/main/04-tangle
+- PBD 绳团作品：7 绳 × 320 粒子真自碰撞（32,768 桶空间哈希、
+  格径=绳直径）、Rapier 珠双向耦合、平行传输管蒙皮、弧长
+  编织纹理 shader。详见同目录 `tangle/ANALYSIS.md`。
+- **对我们**：绳-绳/绳-自碰撞（已知缺口）的第一实现参照，
+  参数现成；平行传输标架与编织 shader 为绳渲染可借项。
+
 ## 三、人体模型与动作（中期储备）
 
 ### MakeHuman / MPFB — http://www.makehumancommunity.org
