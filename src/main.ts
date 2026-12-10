@@ -358,6 +358,11 @@ function syncTissueParams(): void {
   procSoftTissueView.setMode(settings.tissueView);
   const accel = activeGpuAccel();
   if (settings.gpuCompute) gpuFallbackReason = null; // (re-)enabled: retry GPU
+  // The WGSL compile root cause resolves async and may land after the
+  // fallback already engaged with the cascade message — adopt it.
+  if (gpuFallbackReason && accel?.errorReason.startsWith('WGSL compile')) {
+    gpuFallbackReason = accel.errorReason;
+  }
   if (settings.gpuCompute && !accel) {
     settings.gpuCompute = false;
     gpuFallbackReason = 'WebGPU unavailable for this body mode';
@@ -1027,6 +1032,16 @@ function stepActiveSoftTissue(
       gpuFallbackReason = accel.errorReason || 'WebGPU error';
       settings.gpuCompute = false;
       settings.targetFps = '60';
+      settings.gpuStatus = `CPU Fallback (${gpuFallbackReason})`;
+      panel.updateDisplay();
+    } else if (
+      gpuFallbackReason &&
+      accel?.errorReason.startsWith('WGSL compile') &&
+      gpuFallbackReason !== accel.errorReason
+    ) {
+      // Async compilation info landed after the fallback engaged with
+      // the cascade message — upgrade the status line to the root cause.
+      gpuFallbackReason = accel.errorReason;
       settings.gpuStatus = `CPU Fallback (${gpuFallbackReason})`;
       panel.updateDisplay();
     }

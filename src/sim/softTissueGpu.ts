@@ -360,6 +360,24 @@ export class SoftTissueGpuAccelerator {
     device.queue.writeBuffer(this.nbrDataBuf, 0, nbrPacked);
 
     const module = device.createShaderModule({ code: WGSL_SOFT_TISSUE_PIPELINE });
+    // Surface the REAL shader compile error. Without this, a WGSL compile
+    // failure on some driver only shows up downstream as the cascade
+    // "[Invalid ShaderModule] is invalid due to a previous error" in
+    // uncapturederror, with the actual line/message nowhere in the UI.
+    // Compilation info resolves async; when it reports errors it wins
+    // over any cascade message already recorded (see handler below).
+    module.getCompilationInfo?.().then((info) => {
+      const errors = info.messages.filter((m) => m.type === 'error');
+      if (errors.length > 0) {
+        this.failed = true;
+        this.failReason = `WGSL compile error L${errors[0].lineNum}: ${errors[0].message}`;
+        console.error(
+          `[SoftTissueGpuAccelerator] WGSL compilation failed on ${adapterName}:`,
+          info.messages.map((m) => `${m.type} L${m.lineNum}:${m.linePos} ${m.message}`).join('\n'),
+        );
+      }
+    }).catch(() => { /* compilation info unavailable; uncapturederror still covers us */ });
+    device.pushErrorScope?.('validation');
     const devWithLayout = device as unknown as {
       createBindGroupLayout(desc: unknown): unknown;
       createPipelineLayout(desc: unknown): unknown;
@@ -386,6 +404,13 @@ export class SoftTissueGpuAccelerator {
       layout,
       compute: { module, entryPoint: 'pass_couple' },
     });
+    device.popErrorScope?.().then((err) => {
+      if (err && !this.failReason.startsWith('WGSL compile')) {
+        this.failed = true;
+        this.failReason = err.message;
+        console.error('[SoftTissueGpuAccelerator] pipeline validation error:', err.message);
+      }
+    }).catch(() => { /* error scope unavailable */ });
 
     this.bindGroup = device.createBindGroup({
       layout: bgl,
@@ -406,7 +431,12 @@ export class SoftTissueGpuAccelerator {
     };
     devEvents.addEventListener?.('uncapturederror', (ev) => {
       this.failed = true;
-      this.failReason = ev?.error?.message ?? 'WebGPU uncapturederror';
+      // Keep the root-cause WGSL compile message if we already have it;
+      // the uncaptured cascade ("Invalid ShaderModule ... previous
+      // error") only repeats that something earlier went wrong.
+      if (!this.failReason.startsWith('WGSL compile')) {
+        this.failReason = ev?.error?.message ?? 'WebGPU uncapturederror';
+      }
       console.error('[SoftTissueGpuAccelerator] WebGPU error, falling back to CPU:', this.failReason);
     });
   }

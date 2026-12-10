@@ -26,9 +26,17 @@ export interface GpuBufferLike {
   destroy(): void;
 }
 
+export interface GpuShaderModuleLike {
+  getCompilationInfo?: () => Promise<{
+    messages: { type: string; lineNum: number; linePos: number; message: string }[];
+  }>;
+}
+
 export interface GpuDeviceLike {
-  createShaderModule(desc: { code: string }): unknown;
+  createShaderModule(desc: { code: string }): GpuShaderModuleLike;
   createComputePipeline(desc: unknown): unknown;
+  pushErrorScope?: (filter: string) => void;
+  popErrorScope?: () => Promise<{ message: string } | null>;
   createBuffer(desc: { size: number; usage: number; mappedAtCreation?: boolean }): GpuBufferLike;
   createBindGroup(desc: unknown): unknown;
   createCommandEncoder(): {
