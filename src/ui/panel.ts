@@ -56,6 +56,7 @@ export interface Settings {
   gpuStatus: string;
   targetFps: TargetFpsMode;
   fpsReadout: string;
+  perfReadout: string;
   /** Phase-2 path editor: mode toggles. */
   pathEditorOn: boolean;
   pathAddMode: boolean;
@@ -177,6 +178,7 @@ export function buildPanel(
     .onChange(callbacks.onTissueParamChange);
   const gpuStatusCtrl = softTissueFolder.add(settings, 'gpuStatus').disable();
   const fpsReadoutCtrl = softTissueFolder.add(settings, 'fpsReadout').disable();
+  const perfReadoutCtrl = softTissueFolder.add(settings, 'perfReadout').disable();
   const tissueToolCtrl = softTissueFolder
     .add(settings, 'tissueTool', TISSUE_TOOLS)
     .onChange(callbacks.onTissueParamChange);
@@ -583,6 +585,7 @@ export function buildPanel(
     targetFpsCtrl,
     gpuStatusCtrl,
     fpsReadoutCtrl,
+    perfReadoutCtrl,
     tissueToolCtrl,
     tissueViewCtrl,
     tissueRadiusCtrl,
@@ -615,6 +618,7 @@ export function buildPanel(
     targetFpsCtrl.name(msg.labels.targetFps);
     gpuStatusCtrl.name(msg.labels.gpuStatus);
     fpsReadoutCtrl.name(msg.labels.fpsReadout);
+    perfReadoutCtrl.name(msg.labels.perfReadout);
     tissueToolCtrl.name(msg.labels.tissueTool);
     tissueViewCtrl.name(msg.labels.tissueView);
     tissueRadiusCtrl.name(msg.labels.tissueRadius);
@@ -740,6 +744,7 @@ export function buildPanel(
     updateGpuStatusDisplay: () => {
       gpuStatusCtrl.updateDisplay();
       fpsReadoutCtrl.updateDisplay();
+      perfReadoutCtrl.updateDisplay();
     },
     setPartConstraints: (allowed, fixed) => {
       partAllowed = allowed;

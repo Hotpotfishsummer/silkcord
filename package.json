@@ -38,7 +38,8 @@
     "poe:rs-poison": "tsx tools/rs-poison.ts",
     "poe:facet-clearance": "tsx tools/facet-clearance.ts",
     "poe:knee-coverage": "tsx tools/knee-coverage.ts",
-    "poe:fold-coverage": "tsx tools/fold-coverage.ts"
+    "poe:fold-coverage": "tsx tools/fold-coverage.ts",
+    "poe:stocking-motion": "tsx tools/stocking-motion.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "0.21.0",

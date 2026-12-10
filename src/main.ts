@@ -252,6 +252,7 @@ const settings: Settings = {
     : `${gpuCaps.webgl2 ? 'WebGL2' : 'WebGL'} GPU Shader · ${gpuCaps.webglRenderer}`,
   targetFps: vrmGpuAccel ? '120' : '60',
   fpsReadout: '-- fps',
+  perfReadout: '--',
   pathEditorOn: false,
   pathAddMode: false,
   customPathName: '',
@@ -990,6 +991,7 @@ let frameCount = 0;
 let lastSyncedProcVer = -1;
 let lastSyncedVrmVer = -1;
 let gpuStepCounter = 0;
+let lastRefitPoseVer = -1;
 let fpsFrames = 0;
 let fpsWindowStart = performance.now();
 // Per-phase frame cost (ms/frame, averaged over the fps window) so a low
@@ -1015,7 +1017,21 @@ function stepActiveSoftTissue(
     );
     if (accel.consumeLatest(sim.renderMesh.positions, sim.compression, sim.bulge, sim.creep)) {
       gpuStaleSteps = 0;
-      const refitBvh = entries.length > 0 ? gpuStepCounter % 2 === 0 : gpuStepCounter % 6 === 0;
+      // BVH refit cadence: cloth contact resolves against this BVH, and
+      // a stale surface during limb motion is what broke the stockings
+      // in GPU mode (pose moves every step, collider lagged up to 6).
+      // With cloth present refit every step while the pose is changing,
+      // every 2nd step otherwise; ropes alone tolerate every 2nd; with
+      // neither, every 6th is enough for rendering-adjacent queries.
+      const poseVer =
+        settings.bodyMode === 'procedural' ? proceduralBody.surfaceVersion : body.poseVersion;
+      const poseMoving = poseVer !== lastRefitPoseVer;
+      lastRefitPoseVer = poseVer;
+      const refitBvh = cloth
+        ? poseMoving || gpuStepCounter % 2 === 0
+        : entries.length > 0
+          ? gpuStepCounter % 2 === 0
+          : gpuStepCounter % 6 === 0;
       sim.commitExternalUpdate(refitBvh);
     } else if (++gpuStaleSteps > 120) {
       // Watchdog: the GPU pipeline accepted dispatches for ~1-2 s of sim
@@ -1156,10 +1172,10 @@ function frame(): void {
   if (now - fpsWindowStart >= 500) {
     const fps = Math.round((fpsFrames * 1000) / (now - fpsWindowStart));
     const inv = 1 / Math.max(1, fpsFrames);
-    settings.fpsReadout =
-      `${fps} fps (${settings.targetFps} Hz) ` +
+    settings.fpsReadout = `${fps} fps (${settings.targetFps} Hz target)`;
+    settings.perfReadout =
       `姿态${(perfAcc.pose * inv).toFixed(1)} 组织${(perfAcc.tissue * inv).toFixed(1)} ` +
-      `布绳${(perfAcc.clothRope * inv).toFixed(1)} 渲染${(perfAcc.render * inv).toFixed(1)}ms`;
+      `布绳${(perfAcc.clothRope * inv).toFixed(1)} 渲染${(perfAcc.render * inv).toFixed(1)} ms`;
     perfAcc.pose = perfAcc.tissue = perfAcc.clothRope = perfAcc.render = 0;
     // 120 Hz target on a machine that cannot sustain it spirals: up to
     // 3 steps/frame, each step's cost paid 3x per rendered frame. Drop

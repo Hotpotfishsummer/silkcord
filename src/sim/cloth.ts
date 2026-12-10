@@ -42,6 +42,8 @@ export interface ClothOptions {
   bendCompliance?: number;
   friction?: number;
   substeps?: number;
+  /** Kinematic carry by anchor-part motion (default on; see step()). */
+  kinematicCarry?: boolean;
   iterations?: number;
   damping?: number;
   gravity?: number;
@@ -115,6 +117,12 @@ export class Cloth {
   /** Per-vertex fold-lift weight (stocking knee band; 0 elsewhere). */
   private readonly foldWeight: Float32Array;
   private readonly hasFoldWeights: boolean;
+  /** Per-vertex popliteal anchor/calm release weight (back-centre transition rows). */
+  private readonly foldRelease: Float32Array;
+  /** Per-vertex posterior facet-interior contact weight (calf band). */
+  private readonly facetWeight: Float32Array;
+  /** Triangle indices needing facet-interior contact (see step pass 3e). */
+  private triFacet: Int32Array = new Int32Array(0);
   /** Per-vertex fold pair index (joint whose flexion activates the lift). */
   private readonly foldPair: Int8Array;
   private readonly foldParts: [BodyPart, BodyPart][] = [];
@@ -148,6 +156,11 @@ export class Cloth {
   private readonly calmSpeed: number;
   private readonly bindEnabled: boolean;
   private calmReady = false;
+  /** Anchor-part matrices at the previous step (kinematic carry). */
+  private prevPartMatrices = new Float32Array(0);
+  private readonly kinematicCarry: boolean;
+  private readonly carryDelta = new THREE.Matrix4();
+  private readonly carryInv = new THREE.Matrix4();
 
   private readonly cActive: Uint8Array;
   private readonly cPx: Float32Array;
@@ -208,6 +221,10 @@ export class Cloth {
       allowanceAt?: (r: number) => number;
       /** Dynamic fold-lift weight for a grid row (see step() pass 3d). */
       foldWeightAt?: (r: number) => number;
+      /** Popliteal release weight for a grid row (anchor/calm let go at flexion). */
+      foldReleaseAt?: (r: number) => number;
+      /** Posterior facet-interior contact weight for a grid row. */
+      facetWeightAt?: (r: number) => number;
       /** Joint parts whose relative flexion activates the fold lift. */
       foldParts?: [BodyPart, BodyPart];
     }
@@ -219,39 +236,25 @@ export class Cloth {
         if (!thigh || !shin) throw new Error('Stockings require thigh/shin BodyParts');
         const LEG_COLS = 28;
         const LEG_ROWS = 16;
-        // Row warp: concentrate rows around the knee (s = 0.5) without
-        // adding vertices — a denser uniform grid (40x26) cleared the
-        // facet sag but broke the deep-bend crease metrics, while the
-        // plain 28x16 grid leaves ~7mm of facet sag over the patella.
-        // Density rho(u) = 1 + 2.2*exp(-((u-0.5)/0.10)^2), integrated
-        // and normalised into a monotone warp table: knee-band spacing
-        // ~0.4x uniform (sagitta ~0.16x), tube ends ~1.4x. The band
-        // needs the density at BEND, not just at rest: the transition
-        // rows are anchored to different parts (thigh/shin), so at deep
-        // flexion the surface path between them wraps the patella and
-        // a long straight cloth chord between the rings cuts through
-        // the bulge — short chords are the only cure.
-        const WARP_N = 64;
-        const warpTable = new Float32Array(WARP_N + 1);
-        {
-          let acc = 0;
-          const rho = (u: number) => 1 + 2.2 * Math.exp(-(((u - 0.5) / 0.1) ** 2));
-          let prev = rho(0);
-          warpTable[0] = 0;
-          for (let i = 1; i <= WARP_N; i++) {
-            const u = i / WARP_N;
-            const cur = rho(u);
-            acc += ((prev + cur) / 2) * (1 / WARP_N);
-            warpTable[i] = acc;
-            prev = cur;
-          }
-          for (let i = 0; i <= WARP_N; i++) warpTable[i] /= acc;
-        }
-        const warpS = (s: number) => {
-          const x = Math.min(Math.max(s, 0), 1) * WARP_N;
-          const i = Math.min(Math.floor(x), WARP_N - 1);
+        // Row placement (legacy warp, reproduced as a table): rows
+        // spread away from the knee transition (row 9 at shin
+        // t=0.26), which keeps transition-edge rest lengths long
+        // enough to survive deep flexion without extreme stretch.
+        // Denser knee/calf row placements were tried 2026-12-10 and
+        // measurably worsened deep-bend penetration (short
+        // transition edges stretch several-fold and snap vertices
+        // into the fold walls), so coverage of the calf profile is
+        // handled by radial conform generation + the facet-interior
+        // contact pass instead of row density.
+        const ROW_S = [
+          0, 0.045, 0.09, 0.135, 0.18, 0.226, 0.281, 0.368, 0.5,
+          0.632, 0.719, 0.774, 0.82, 0.865, 0.91, 0.955, 1,
+        ];
+        const warpS = (u: number) => {
+          const x = Math.min(Math.max(u, 0), 1) * LEG_ROWS;
+          const i = Math.min(Math.floor(x), LEG_ROWS - 1);
           const f = x - i;
-          return warpTable[i] * (1 - f) + warpTable[i + 1] * f;
+          return ROW_S[i] * (1 - f) + ROW_S[i + 1] * f;
         };
         pieces.push({
           cols: LEG_COLS,
@@ -280,6 +283,11 @@ export class Cloth {
           // Knee-fold band (transition row + proximal shin): where the
           // medial silhouette recedes at deep flexion (pass 3d).
           foldWeightAt: (r) => Math.exp(-(((r - 9) / 2.2) ** 2)),
+          // Transition rows whose back-centre vertices get pinched
+          // between the thigh-back and shin-back walls at flexion.
+          foldReleaseAt: (r) => Math.exp(-(((r - 8.5) / 1.2) ** 2)),
+          // Shin rows spanning the calf profile curve.
+          facetWeightAt: (r) => (r < 8.5 ? 0 : Math.exp(-(((r - 12) / 3.5) ** 2))),
           foldParts: [thigh, shin],
         });
       }
@@ -314,12 +322,13 @@ export class Cloth {
     this.anchorPart = new Int32Array(n).fill(-1);
     this.anchorLocal = new Float32Array(n * 3);
     this.calmLocal = new Float32Array(n * 3);
-    this.calmBlend = opts.calmBlend ?? 0.04;
+    this.calmBlend = opts.calmBlend ?? 0.06;
     this.calmSpeed = opts.calmSpeed ?? 0.02;
     this.bindCompliance = opts.bindCompliance ?? 5e-6;
     this.bindDeadzone = opts.bindDeadzone ?? 0.004;
     const useAnchors = opts.bindAnchors ?? (opts.preset === 'stockings');
     this.bindEnabled = useAnchors;
+    this.kinematicCarry = opts.kinematicCarry ?? true;
 
     this.pos = new Float32Array(n * 3);
     this.prevPos = new Float32Array(n * 3);
@@ -333,6 +342,8 @@ export class Cloth {
     this.clearance = new Float32Array(n);
     this.anchorRelease = new Uint8Array(n);
     this.foldWeight = new Float32Array(n);
+    this.foldRelease = new Float32Array(n);
+    this.facetWeight = new Float32Array(n);
     this.hasFoldWeights = pieces.some((p) => p.foldWeightAt !== undefined);
     this.foldPair = new Int8Array(n).fill(-1);
     for (const p of pieces) if (p.foldParts) this.foldParts.push(p.foldParts);
@@ -371,6 +382,9 @@ export class Cloth {
       let cursor = 0;
       const invM = new THREE.Matrix4();
       const local = new THREE.Vector3();
+      const axisPoint = new THREE.Vector3();
+      const radialDir = new THREE.Vector3();
+      const probePoint = new THREE.Vector3();
       for (const piece of pieces) {
         for (let r = 0; r <= piece.rows; r++) {
           for (let c = 0; c < piece.cols; c++) {
@@ -378,10 +392,111 @@ export class Cloth {
             let renderLift = 0;
             let conformed = false;
             let genNx = 0;
+            let genNz = 0;
             let allowance = piece.conform ? FACET_ALLOWANCE : 0;
             if (this.collider.query(v.x, v.y, v.z, this.thickness, 0.06, this.hit)) {
               genNx = this.hit.nx;
+              genNz = this.hit.nz;
               if (piece.conform) {
+                // Radial conform: find the surface along the ray from
+                // the part axis through the generated ring point, NOT
+                // by closest-point snap. The capsule axis is eccentric
+                // (the shin axis sits ~35mm in front of the calf skin,
+                // capsule radius only ~43mm), so posterior ring points
+                // are born ~36mm INSIDE the leg, where the closest
+                // surface is a medial/lateral wall — closest-point
+                // snap teleported the back-centre columns onto the
+                // posterior corners and left one long chord across
+                // the calf peak, interiors ~12mm under the skin while
+                // every vertex read +3.6mm proud (the smooth white
+                // calf patches, 2026-12-10). The radial ray preserves
+                // each column's angle around the limb; bisect the
+                // collider's signed distance along it for the exit
+                // crossing. Falls back to the closest-point snap if
+                // no bracket is found.
+                const part = piece.partAt(r);
+                // Radial conform only on the shin, where the axis
+                // eccentricity is extreme. On the thigh the ring
+                // points sit inside the pelvis/torso volume union,
+                // and the radial exit crossing belongs to that
+                // neighbouring region, not the thigh surface —
+                // closest-point snap is correct there.
+                const useRadial =
+                  part.name.startsWith('shin') &&
+                  (r >= 10 ? this.hit.nz < 0.2 : this.hit.nz < -0.2);
+                local.copy(v).applyMatrix4(invM.copy(part.matrix).invert());
+                axisPoint.set(0, local.y, 0).applyMatrix4(part.matrix);
+                radialDir.subVectors(v, axisPoint);
+                const s0 = radialDir.length();
+                let radialOk = false;
+                if (useRadial && s0 > 1e-6) {
+                  radialDir.divideScalar(s0);
+                  const signedAt = (s: number): number => {
+                    probePoint.copy(axisPoint).addScaledVector(radialDir, s);
+                    return this.collider.query(probePoint.x, probePoint.y, probePoint.z, 0, 0.08, this.hit)
+                      ? this.hit.distance
+                      : 1; // no surface within range = outside
+                  };
+                  let lo = 0;
+                  let hi = s0;
+                  // Cap the outward search: a genuine limb surface is
+                  // within ~2.1x the capsule radius (calf posterior
+                  // measures 87mm vs 43mm capsule); a ray that stays
+                  // inside past that has entered a neighbouring body
+                  // region (pelvis above the thigh top) and must fall
+                  // back to closest-point snap instead of placing the
+                  // vertex on that region's far surface.
+                  const sMax = s0 * 2.3 + 0.01;
+                  if (signedAt(s0) < 0) {
+                    lo = s0;
+                    hi = Math.min(s0 * 1.4 + 0.01, sMax);
+                    while (hi < sMax && signedAt(hi) < 0) {
+                      lo = hi;
+                      hi = Math.min(hi * 1.4 + 0.01, sMax);
+                    }
+                  }
+                  if (signedAt(hi) >= 0 && signedAt(lo) < 0) {
+                    for (let it = 0; it < 12; it++) {
+                      const mid = (lo + hi) / 2;
+                      if (signedAt(mid) < 0) lo = mid;
+                      else hi = mid;
+                    }
+                    const sSurf = (lo + hi) / 2;
+                    probePoint.copy(axisPoint).addScaledVector(radialDir, sSurf);
+                    if (
+                      this.collider.query(probePoint.x, probePoint.y, probePoint.z, 0, 0.08, this.hit) &&
+                      // Sanity: the exit crossing must belong to this
+                      // limb — near the capsule radius (calf posterior
+                      // is +44mm) with a normal facing along the ray.
+                      // At bent build poses a ray can exit through a
+                      // neighbouring region (thigh across the fold);
+                      // those vertices fall back to closest-point snap
+                      // (poe:rs-poison builds at hip/knee 1.8 rad).
+                      sSurf <= s0 + 0.055 &&
+                      this.hit.nx * radialDir.x +
+                        this.hit.ny * radialDir.y +
+                        this.hit.nz * radialDir.z >
+                        0.35
+                    ) {
+                      radialOk = true;
+                      genNx = this.hit.nx;
+                      genNz = this.hit.nz;
+                      v.copy(probePoint);
+                    }
+                  }
+                }
+                if (!radialOk) {
+                  // Closest-point fallback: re-query the ring point
+                  // (the radial probes overwrote this.hit).
+                  piece.point(r, c, v);
+                  this.collider.query(v.x, v.y, v.z, this.thickness, 0.06, this.hit);
+                  genNx = this.hit.nx;
+                  genNz = this.hit.nz;
+                  const shift0 = -(this.hit.distance + this.thickness);
+                  v.x += this.hit.nx * shift0;
+                  v.y += this.hit.ny * shift0;
+                  v.z += this.hit.nz * shift0;
+                }
                 // Row-profile allowance (the knee-kink bump) applies only
                 // where the surface faces the body's front (+Z world):
                 // the dip it covers is on the patella side, while the
@@ -394,13 +509,12 @@ export class Cloth {
                   );
                   allowance += piece.allowanceAt(r) * front;
                 }
-                // Place the vertex exactly at the conform clearance above
-                // the real surface, whether it started inside or outside.
-                const shift =
-                  this.thickness + 0.0005 + allowance - (this.hit.distance + this.thickness);
-                v.x += this.hit.nx * shift;
-                v.y += this.hit.ny * shift;
-                v.z += this.hit.nz * shift;
+                // Place the vertex exactly at the conform clearance
+                // above the surface point found above.
+                const liftOff = this.thickness + 0.0005 + allowance;
+                v.x += this.hit.nx * liftOff;
+                v.y += this.hit.ny * liftOff;
+                v.z += this.hit.nz * liftOff;
                 conformed = true;
               } else {
                 const push = clearance - (this.hit.distance + this.thickness);
@@ -446,6 +560,24 @@ export class Cloth {
               ? piece.foldWeightAt(r) * Math.pow(Math.abs(genNx), 2.5)
               : 0;
             this.foldPair[idx] = piece.foldParts ? this.foldParts.indexOf(piece.foldParts) : -1;
+            // Back-sector weight: only the popliteal centre is pinched
+            // between the fold walls; medial/lateral vertices keep
+            // their anchors (they carry the fold silhouette lift).
+            this.foldRelease[idx] = piece.foldReleaseAt
+              ? piece.foldReleaseAt(r) *
+                Math.min(Math.max((-genNz - 0.55) / 0.45, 0), 1)
+              : 0;
+            this.facetWeight[idx] = piece.facetWeightAt
+              ? Math.max(
+                  piece.facetWeightAt(r) *
+                    Math.min(Math.max((-genNz - 0.1) / 0.6, 0), 1),
+                  // Front transition triangles over the patella at
+                  // rest (radial conform shifted the ring enough to
+                  // expose 28px there; interior contact restores it).
+                  Math.exp(-(((r - 8.5) / 1.5) ** 2)) *
+                    Math.min(Math.max((genNz - 0.3) / 0.6, 0), 1),
+                )
+              : 0;
             this.pos[idx * 3] = v.x;
             this.pos[idx * 3 + 1] = v.y;
             this.pos[idx * 3 + 2] = v.z;
@@ -529,6 +661,18 @@ export class Cloth {
     }
 
     this.indices = new Uint32Array(triIndices);
+    {
+      const facetTris: number[] = [];
+      for (let t = 0; t < triIndices.length; t += 3) {
+        const w =
+          (this.facetWeight[triIndices[t]] +
+            this.facetWeight[triIndices[t + 1]] +
+            this.facetWeight[triIndices[t + 2]]) /
+          3;
+        if (w > 0.25) facetTris.push(t / 3);
+      }
+      this.triFacet = new Int32Array(facetTris);
+    }
     this.triRestMax = new Float32Array(triIndices.length / 3);
     for (let t = 0; t < triIndices.length; t += 3) {
       let m = 0;
@@ -571,6 +715,11 @@ export class Cloth {
       );
     }
 
+    this.prevPartMatrices = new Float32Array(this.anchorParts.length * 16);
+    this.anchorParts.forEach((part, pi) => {
+      this.prevPartMatrices.set(part.matrix.elements, pi * 16);
+    });
+
     // calmPose pre-drape: settle the garment at the build pose, cache the
     // draped shape in part-local frames, and make it the bind anchors' home
     // (the draped spot, not the raw generation cylinder, is home).
@@ -612,6 +761,59 @@ export class Cloth {
     // current pose — without it the contact planes silently freeze at
     // the build pose while the limbs move.
     this.collider.beginStep();
+    // Kinematic carry: transform each vertex by its anchor part's
+    // motion since the previous step, before any dynamics. The
+    // garment is worn on kinematic limbs; without feed-forward the
+    // cloth starts every step where the limb WAS, and the (nearly
+    // hard) bind-anchor projection plus contact ejection must snap
+    // it to where the limb IS — corrections of ~1cm in one substep
+    // register as multi-m/s velocity and the fabric visibly breaks
+    // up mid-motion, recovering only when still. Carry makes cloth
+    // track the limb exactly and leaves the solver only the
+    // relative deformation (joint flexion still stretches the
+    // transition rows, whose two sides carry with different parts).
+    // It also decouples cloth from collider lag: with GPU tissue
+    // the collision surface arrives asynchronously and its BVH
+    // refit is throttled, so contact alone cannot keep cloth on a
+    // moving limb — the part matrices are always current.
+    // pos and prevPos get the same rigid delta (relative velocity
+    // rotates with the limb); vel/calmVel get the rotation only.
+    if (this.kinematicCarry && this.prevPartMatrices.length === this.anchorParts.length * 16) {
+      for (let pi = 0; pi < this.anchorParts.length; pi++) {
+        const cur = this.anchorParts[pi].matrix;
+        const prev = this.carryInv.fromArray(this.prevPartMatrices, pi * 16);
+        this.carryDelta.copy(cur).multiply(prev.invert());
+        const e = this.carryDelta.elements;
+        const moved =
+          Math.abs(e[0] - 1) + Math.abs(e[5] - 1) + Math.abs(e[10] - 1) +
+          Math.abs(e[1]) + Math.abs(e[2]) + Math.abs(e[4]) +
+          Math.abs(e[6]) + Math.abs(e[8]) + Math.abs(e[9]) +
+          Math.abs(e[12]) + Math.abs(e[13]) + Math.abs(e[14]);
+        if (moved > 1e-7) {
+          for (let i = 0; i < this.vertexCount; i++) {
+            if (this.anchorPart[i] !== pi) continue;
+            const idx = i * 3;
+            for (const arr of [this.pos, this.prevPos]) {
+              const x = arr[idx];
+              const y = arr[idx + 1];
+              const z = arr[idx + 2];
+              arr[idx] = e[0] * x + e[4] * y + e[8] * z + e[12];
+              arr[idx + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+              arr[idx + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+            }
+            for (const arr of [this.vel, this.calmVel]) {
+              const x = arr[idx];
+              const y = arr[idx + 1];
+              const z = arr[idx + 2];
+              arr[idx] = e[0] * x + e[4] * y + e[8] * z;
+              arr[idx + 1] = e[1] * x + e[5] * y + e[9] * z;
+              arr[idx + 2] = e[2] * x + e[6] * y + e[10] * z;
+            }
+          }
+        }
+        this.prevPartMatrices.set(cur.elements, pi * 16);
+      }
+    }
     // Fold-lift activation from joint flexion: angle between the two
     // part axes (local +Y = proximal->distal), ramped 0.6..1.6 rad.
     for (let f = 0; f < this.foldParts.length; f++) {
@@ -700,6 +902,23 @@ export class Cloth {
         const alphaBind = this.bindCompliance / dtSubSq;
         for (let i = 0; i < n; i++) {
           if (this.anchorRelease[i]) continue;
+          // Popliteal release: back-centre transition vertices are
+          // pinched between the thigh-back and shin-back walls at
+          // flexion, and their anchor home (on one wall) lies INSIDE
+          // the other wall's volume — the tether then fights contact
+          // ejection every substep (measured 24mm penetration and
+          // velocity pops at 1.9 rad once radial conform placed a
+          // true back-centre column there). Real knit bunches and
+          // slides in the crease; let go in proportion to flexion
+          // and let contact/stretch place the vertex in the fold
+          // gap. Surrounding anchored rows bound the migration.
+          if (
+            this.foldRelease[i] > 0.02 &&
+            this.foldPair[i] >= 0 &&
+            this.foldRelease[i] * this.foldActivation[this.foldPair[i]] > 0.1
+          ) {
+            continue;
+          }
           const pi = this.anchorPart[i];
           if (pi < 0) continue;
           const w = this.invMass[i];
@@ -756,7 +975,18 @@ export class Cloth {
         let vy: number;
         let vz: number;
 
-        if (refreshBvh) {
+        // Fold-band vertices query live every substep at flexion:
+        // their cached contact plane belongs to one fold wall while
+        // the vertex is being pinched into the other, and the cached
+        // plane can read "outside" while the vertex sits ~10mm
+        // inside the opposing wall (the deep-bend penetration
+        // residual). ~40 vertices, so the extra queries are cheap.
+        const liveQuery =
+          refreshBvh ||
+          (this.foldRelease[i] > 0.03 &&
+            this.foldPair[i] >= 0 &&
+            this.foldActivation[this.foldPair[i]] > 0.3);
+        if (liveQuery) {
           if (this.collider.query(px, py, pz, thickness + this.clearance[i], 0.008, this.hit)) {
             this.cActive[i] = 1;
             this.cPx[i] = px - this.hit.nx * this.hit.distance;
@@ -820,6 +1050,9 @@ export class Cloth {
         // between the substeps where it happens to dip below the shell.
         // The normal push itself still only fires on penetration.
         if (dist >= 0.001) continue;
+        // Ejection cap per substep (see anchor cap): against a
+        // stale/lagged collider surface a full ejection can drag
+        // cloth centimetres off the moving limb in one substep.
         const push = dist < 0 ? -dist : 0;
         const afterX = px + nx * push;
         const afterY = py + ny * push;
@@ -849,6 +1082,29 @@ export class Cloth {
           this.pos[idx] = afterX;
           this.pos[idx + 1] = afterY;
           this.pos[idx + 2] = afterZ;
+        }
+        // Inelastic normal-velocity clamp: the ejection push must
+        // not register as velocity. Derived velocity is
+        // (pos-prevPos)/dtSub, so a 5mm ejection in one substep
+        // reads as ~2.4 m/s outward, the next predict overshoots,
+        // anchors/stretch snap the vertex back in, and the cycle
+        // amplifies into visible break-up during limb motion
+        // (measured cloth speeds of 20-60 m/s in the probe). Shift
+        // prevPos along the normal so the derived normal velocity
+        // equals the surface's own (hit.v* is the surface
+        // displacement per step), but only when the vertex is
+        // moving INTO the surface relative to it — separation
+        // velocity is preserved.
+        const dispN =
+          (this.pos[idx] - this.prevPos[idx]) * nx +
+          (this.pos[idx + 1] - this.prevPos[idx + 1]) * ny +
+          (this.pos[idx + 2] - this.prevPos[idx + 2]) * nz;
+        const surfDispN = (vx * nx + vy * ny + vz * nz) / substeps;
+        if (push > 0.002 && dispN < surfDispN) {
+          const adj = dispN - surfDispN;
+          this.prevPos[idx] += nx * adj;
+          this.prevPos[idx + 1] += ny * adj;
+          this.prevPos[idx + 2] += nz * adj;
         }
       }
 
@@ -1025,6 +1281,41 @@ export class Cloth {
         }
       }
 
+      // 3f. Final fold-band non-penetration projection. Passes
+      // 3b/3c/3d run after vertex contact and can push a pinched
+      // back-centre vertex back into a fold wall (their corrections
+      // are computed against the patella/medial surfaces, blind to
+      // the opposing wall). Re-project the ~40 fold-band vertices
+      // last, velocity-neutral, so a substep never ends with one
+      // buried in the crease.
+      if (this.hasFoldWeights) {
+        for (let i = 0; i < n; i++) {
+          if (this.foldRelease[i] <= 0.03 || this.invMass[i] === 0) continue;
+          if (this.foldPair[i] < 0 || this.foldActivation[this.foldPair[i]] <= 0.3) continue;
+          const idx = i * 3;
+          if (
+            !this.collider.query(
+              this.pos[idx],
+              this.pos[idx + 1],
+              this.pos[idx + 2],
+              thickness + this.clearance[i],
+              0.008,
+              this.hit,
+            )
+          ) {
+            continue;
+          }
+          if (this.hit.distance >= 0) continue;
+          const push = -this.hit.distance;
+          this.pos[idx] += this.hit.nx * push;
+          this.pos[idx + 1] += this.hit.ny * push;
+          this.pos[idx + 2] += this.hit.nz * push;
+          this.prevPos[idx] += this.hit.nx * push;
+          this.prevPos[idx + 1] += this.hit.ny * push;
+          this.prevPos[idx + 2] += this.hit.nz * push;
+        }
+      }
+
       // 4. Derive velocities
       const invDt = 1 / dtSub;
       for (let i = 0; i < n; i++) {
@@ -1033,6 +1324,54 @@ export class Cloth {
         this.vel[idx] = (this.pos[idx] - this.prevPos[idx]) * invDt * stepDamping;
         this.vel[idx + 1] = (this.pos[idx + 1] - this.prevPos[idx + 1]) * invDt * stepDamping;
         this.vel[idx + 2] = (this.pos[idx + 2] - this.prevPos[idx + 2]) * invDt * stepDamping;
+      }
+    }
+
+    // 3e. Posterior facet-interior contact (once per step). Vertex
+    // contact + facet allowance leave the calf-band triangle
+    // interiors a few mm under the posterior skin profile curve
+    // between rows (axial chords ~40-60mm over the calf peak):
+    // measured ~580 skin-win px/leg at rest after radial conform
+    // fixed the column collapse that caused the original ~8,800.
+    // Query the centroid of pre-selected posterior shin triangles
+    // and lift the triangle to the contact shell, velocity-neutral
+    // (pos + prevPos) like passes 3b/3c. Once per step is enough:
+    // it runs during the constructor pre-drape, so anchor/calm
+    // homes adopt the lifted shape and stop fighting it. Gated off
+    // by knee flexion — at deep bend those triangles face the fold
+    // walls and interior pushes would pry into the opposing wall;
+    // rear coverage there is already ~10px and the medial
+    // silhouette is pass 3d's domain.
+    if (this.triFacet.length > 0) {
+      for (let k = 0; k < this.triFacet.length; k++) {
+        const t = this.triFacet[k] * 3;
+        const ia = this.indices[t];
+        const ib = this.indices[t + 1];
+        const ic = this.indices[t + 2];
+        const act = this.foldPair[ia] >= 0 ? this.foldActivation[this.foldPair[ia]] : 0;
+        if (act > 0.5) continue;
+        const mx = (this.pos[ia * 3] + this.pos[ib * 3] + this.pos[ic * 3]) / 3;
+        const my = (this.pos[ia * 3 + 1] + this.pos[ib * 3 + 1] + this.pos[ic * 3 + 1]) / 3;
+        const mz = (this.pos[ia * 3 + 2] + this.pos[ib * 3 + 2] + this.pos[ic * 3 + 2]) / 3;
+        // Target the skin surface itself, not the vertex shell:
+        // lifting centroids all the way to thickness+clearance
+        // ratchets the band outward step after step (return-to-rest
+        // floating measured 3.9% vs 0.8% gate). Coverage only needs
+        // the interior at/above the skin.
+        const probe = 0.0005;
+        if (!this.collider.query(mx, my, mz, probe, 0.02, this.hit)) continue;
+        if (this.hit.distance >= -0.0002) continue;
+        const push = -this.hit.distance * (1 - act);
+        for (const vIdx of [ia, ib, ic]) {
+          if (this.invMass[vIdx] === 0) continue;
+          const v3 = vIdx * 3;
+          this.pos[v3] += this.hit.nx * push;
+          this.pos[v3 + 1] += this.hit.ny * push;
+          this.pos[v3 + 2] += this.hit.nz * push;
+          this.prevPos[v3] += this.hit.nx * push;
+          this.prevPos[v3 + 1] += this.hit.ny * push;
+          this.prevPos[v3 + 2] += this.hit.nz * push;
+        }
       }
     }
 
@@ -1062,7 +1401,16 @@ export class Cloth {
         const sp = Math.hypot(this.calmVel[idx], this.calmVel[idx + 1], this.calmVel[idx + 2]);
         const gate = 1 - sp / gateSpan;
         if (gate <= 0) continue;
-        const wgt = this.calmBlend * (gate > 1 ? 1 : gate);
+        // Same popliteal release as the anchor pass: the calm home
+        // of a pinched back-centre vertex lies inside the opposing
+        // fold wall at flexion, so the blend must let go too.
+        const release =
+          this.foldPair[i] >= 0
+            ? this.foldRelease[i] * this.foldActivation[this.foldPair[i]]
+            : 0;
+        const wgt =
+          this.calmBlend * (gate > 1 ? 1 : gate) * (release > 0.03 ? 0 : 1 - Math.min(release, 1));
+        if (wgt <= 0) continue;
         const m = this.anchorParts[pi].matrix.elements;
         let lx = this.calmLocal[idx];
         const ly = this.calmLocal[idx + 1];

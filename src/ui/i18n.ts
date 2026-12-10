@@ -117,6 +117,7 @@ export interface I18nMessages {
     gpuStatus: string;
     targetFps: string;
     fpsReadout: string;
+    perfReadout: string;
     pathEditorOn: string;
     pathAddMode: string;
     newPath: string;
@@ -303,6 +304,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       gpuStatus: '当前 GPU 后端',
       targetFps: '目标帧率 / 物理频率',
       fpsReadout: '实时帧率',
+      perfReadout: '帧耗时分解',
       pathEditorOn: '路径编辑模式',
       pathAddMode: '加点模式',
       newPath: '新建路径',
@@ -580,6 +582,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       gpuStatus: 'Active GPU Backend',
       targetFps: 'Target Frame Rate',
       fpsReadout: 'Live FPS',
+      perfReadout: 'Frame breakdown',
       pathEditorOn: 'Path Edit Mode',
       pathAddMode: 'Add-Point Mode',
       newPath: 'New Path',
