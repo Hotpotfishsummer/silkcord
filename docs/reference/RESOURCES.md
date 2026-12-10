@@ -56,6 +56,19 @@ silkcord 前几轮调研已验证的项目。每条注明「对我们有什么�
 - 同目录 `filament/` 下有完整静态分析与原始快照：贴身衣服手感与材质
   表达的产品级参照。
 
+### Starlight Stage（星幕）— http://starlight-stage-75a.pages.dev/
+- 同目录 `starlight-stage/` 下有完整分析与原始快照（bundle/贴图/
+  模型/音效）：可撕丝袜/裙的布料交互舞台，denier 驱动的材质系统
+  与 AI 造型师。参考-only，不分发；其 denier 参数形态已影响我们
+  的 stockingFabric 预设。
+
+### behnamazimi/knots — https://github.com/behnamazimi/knots
+- 浏览器绳结先例（MIT，TS/three.js，位置式 Cosserat + guide-pin
+  KnotDefs）：在 worker 里烘焙系结过程再回放。
+- **对我们**：证明「活载荷浏览器绳结」此前无人做成——我们的模板结
+  + 摩擦闩锁是新颖点也是风险点；其 KnotDef 数据形态可对照
+  knots.ts 的模板作者化。
+
 ### Kinetiq Jiggle Bones — https://doc.thirdrez.com/docs/kinetiq-engine/physics/jiggle-bones
 - 浏览器动画工具的骨骼链 Verlet 次级运动（裙摆/头发/配饰 + Breasts/
   Butt/Belly volume bones），可烘焙关键帧导出。详见同目录
