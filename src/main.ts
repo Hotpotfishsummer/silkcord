@@ -7,6 +7,7 @@ import { detectSelfCollisions } from './body/selfCollision';
 import { BodyView } from './render/bodyView';
 import { ClothView } from './render/clothView';
 import { createHighPerfWebGLRenderer, probeGpuCapabilities } from './render/gpuContext';
+import { DiagRecorder } from './ui/diagRecorder';
 import { RopeTube } from './render/ropeTube';
 import { SoftTissueView } from './render/softTissueView';
 import { Cloth } from './sim/cloth';
@@ -253,6 +254,7 @@ const settings: Settings = {
   targetFps: vrmGpuAccel ? '120' : '60',
   fpsReadout: '-- fps',
   perfReadout: '--',
+  diagRecord: false,
   pathEditorOn: false,
   pathAddMode: false,
   customPathName: '',
@@ -300,8 +302,14 @@ let gpuStaleSteps = 0;
  * status line keeps showing the reason instead of syncTissueParams
  * overwriting it with the generic WebGL line on the next slider input. */
 let gpuFallbackReason: string | null = null;
+/** Diagnostic log recorder (panel toggle -> JSON download on stop). */
+const diag = new DiagRecorder();
 
 function rebuildCloth(): void {
+  diag.event('cloth-rebuild', {
+    preset: settings.clothPreset,
+    denier: settings.clothDenier,
+  });
   if (clothView) {
     scene.remove(clothView.mesh);
     clothView.dispose();
@@ -378,6 +386,7 @@ function syncTissueParams(): void {
 
 function applyBodyMode(): void {
   const mode = settings.bodyMode;
+  diag.event('body-mode', { mode });
   const isVrmSoft = mode === 'vrm_soft';
   const isVrmOrig = mode === 'vrm';
   const isProc = mode === 'procedural';
@@ -885,6 +894,37 @@ const panel = buildPanel(
         settings.bodyMode === 'procedural' ? proceduralBody.posedPositions : vrmPosedPos;
       activeGpuAccel()?.reset(restP);
     },
+    onDiagToggle: (on) => {
+      if (on) {
+        const bundle = performance
+          .getEntriesByType('resource')
+          .map((e) => e.name)
+          .find((n) => /index-[\w-]+\.js/.test(n));
+        diag.start({
+          userAgent: navigator.userAgent,
+          webglRenderer: gpuCaps.webglRenderer,
+          webgpuAdapter: gpuCaps.webgpuAdapter,
+          accelAdapter: activeGpuAccel()?.adapterName ?? null,
+          devicePixelRatio: window.devicePixelRatio,
+          canvas: [renderer.domElement.width, renderer.domElement.height],
+          bundle: bundle ? bundle.split('/').pop() : null,
+          settings: {
+            bodyMode: settings.bodyMode,
+            targetFps: settings.targetFps,
+            gpuCompute: settings.gpuCompute,
+            clothPreset: settings.clothPreset,
+            clothDenier: settings.clothDenier,
+            tissueStiffness: settings.tissueStiffness,
+            tissueDamping: settings.tissueDamping,
+            tissueBulge: settings.tissueBulge,
+            tissueCreep: settings.tissueCreep,
+          },
+        });
+      } else if (diag.recording) {
+        diag.stopAndDownload();
+      }
+    },
+    onDiagMark: () => diag.mark(),
   },
   initialLang,
 );
@@ -1000,6 +1040,35 @@ let fpsWindowStart = performance.now();
 // clearly cannot sustain the 120 Hz target (3 steps/frame spiral).
 const perfAcc = { pose: 0, tissue: 0, clothRope: 0, render: 0 };
 let autoDroppedTarget = false;
+// Diagnostic recorder (panel toggle -> JSON download on stop) + the
+// per-window counters it samples: GPU dispatch vs readback delivery
+// (lag), sim steps per frame, long tasks.
+let gpuDispatchedWin = 0;
+let gpuDeliveredWin = 0;
+let stepsWin = 0;
+let longTaskCountWin = 0;
+let longTaskMaxWin = 0;
+try {
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) {
+      longTaskCountWin++;
+      longTaskMaxWin = Math.max(longTaskMaxWin, e.duration);
+    }
+  }).observe({ entryTypes: ['longtask'] });
+} catch { /* longtask unsupported (Safari/Firefox) */ }
+window.addEventListener('error', (e) => {
+  diag.event('window-error', { message: String(e.message).slice(0, 300) });
+});
+window.addEventListener('unhandledrejection', (e) => {
+  diag.event('unhandled-rejection', { message: String(e.reason).slice(0, 300) });
+});
+const origConsoleError = console.error.bind(console);
+console.error = (...args: unknown[]) => {
+  diag.event('console-error', {
+    message: args.map((a) => String(a)).join(' ').slice(0, 300),
+  });
+  origConsoleError(...args);
+};
 
 function stepActiveSoftTissue(
   sim: SoftTissueSim,
@@ -1009,6 +1078,7 @@ function stepActiveSoftTissue(
   sim.config.substeps = settings.targetFps === '120' ? 2 : 3;
   if (settings.gpuCompute && accel && accel.isHealthy) {
     gpuStepCounter++;
+    gpuDispatchedWin++;
     accel.dispatchStep(
       stepDt,
       sim.config,
@@ -1017,6 +1087,7 @@ function stepActiveSoftTissue(
     );
     if (accel.consumeLatest(sim.renderMesh.positions, sim.compression, sim.bulge, sim.creep)) {
       gpuStaleSteps = 0;
+      gpuDeliveredWin++;
       // BVH refit cadence: cloth contact resolves against this BVH, and
       // a stale surface during limb motion is what broke the stockings
       // in GPU mode (pose moves every step, collider lagged up to 6).
@@ -1043,6 +1114,7 @@ function stepActiveSoftTissue(
       // cannot sustain the 120 Hz target (two step calls per frame), so
       // drop back to 60 Hz where it runs at its designed rate.
       gpuFallbackReason = 'GPU readback stalled';
+      diag.event('gpu-fallback', { reason: gpuFallbackReason });
       settings.gpuCompute = false;
       settings.targetFps = '60';
       settings.gpuStatus = `CPU Fallback (${gpuFallbackReason})`;
@@ -1052,6 +1124,7 @@ function stepActiveSoftTissue(
   } else {
     if (settings.gpuCompute && accel && !accel.isHealthy) {
       gpuFallbackReason = accel.errorReason || 'WebGPU error';
+      diag.event('gpu-fallback', { reason: gpuFallbackReason });
       settings.gpuCompute = false;
       settings.targetFps = '60';
       settings.gpuStatus = `CPU Fallback (${gpuFallbackReason})`;
@@ -1162,6 +1235,7 @@ function frame(): void {
     steps++;
   }
   if (steps === maxSubFrames) accumulator = 0;
+  stepsWin += steps;
   const stepsEnd = performance.now();
   perfAcc.tissue += tissueMs;
   perfAcc.clothRope += clothRopeMs;
@@ -1176,6 +1250,39 @@ function frame(): void {
     settings.perfReadout =
       `姿态${(perfAcc.pose * inv).toFixed(1)} 组织${(perfAcc.tissue * inv).toFixed(1)} ` +
       `布绳${(perfAcc.clothRope * inv).toFixed(1)} 渲染${(perfAcc.render * inv).toFixed(1)} ms`;
+    if (diag.recording) {
+      const poseNz: Record<string, number> = {};
+      for (const [k, v] of Object.entries(settings.pose)) {
+        if (Math.abs(v) > 0.001) poseNz[k] = Math.round(v * 1000) / 1000;
+      }
+      const mem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+      diag.sample({
+        fps,
+        targetFps: settings.targetFps,
+        stepsPerFrame: Math.round((stepsWin * inv) * 100) / 100,
+        poseMs: Math.round(perfAcc.pose * inv * 10) / 10,
+        tissueMs: Math.round(perfAcc.tissue * inv * 10) / 10,
+        clothRopeMs: Math.round(perfAcc.clothRope * inv * 10) / 10,
+        renderMs: Math.round(perfAcc.render * inv * 10) / 10,
+        bodyMode: settings.bodyMode,
+        gpuCompute: settings.gpuCompute,
+        gpuStatus: settings.gpuStatus,
+        gpuDispatched: gpuDispatchedWin,
+        gpuDelivered: gpuDeliveredWin,
+        gpuStaleSteps,
+        clothPreset: settings.clothPreset,
+        clothDenier: settings.clothDenier,
+        ropeCount: entries.length,
+        pattern: settings.pattern,
+        longTasks: longTaskCountWin,
+        longTaskMaxMs: Math.round(longTaskMaxWin),
+        ...(mem ? { heapMB: Math.round(mem.usedJSHeapSize / 1048576) } : {}),
+        pose: poseNz,
+      });
+    }
+    gpuDispatchedWin = gpuDeliveredWin = stepsWin = 0;
+    longTaskCountWin = 0;
+    longTaskMaxWin = 0;
     perfAcc.pose = perfAcc.tissue = perfAcc.clothRope = perfAcc.render = 0;
     // 120 Hz target on a machine that cannot sustain it spirals: up to
     // 3 steps/frame, each step's cost paid 3x per rendered frame. Drop
@@ -1183,6 +1290,7 @@ function frame(): void {
     if (!autoDroppedTarget && settings.targetFps === '120' && fps < 45 && now > 4000) {
       autoDroppedTarget = true;
       settings.targetFps = '60';
+      diag.event('auto-degrade-60hz', { fps });
       panel.updateDisplay();
     }
     panel.updateGpuStatusDisplay();

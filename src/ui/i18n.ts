@@ -118,6 +118,8 @@ export interface I18nMessages {
     targetFps: string;
     fpsReadout: string;
     perfReadout: string;
+    diagRecord: string;
+    diagMark: string;
     pathEditorOn: string;
     pathAddMode: string;
     newPath: string;
@@ -305,6 +307,8 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       targetFps: '目标帧率 / 物理频率',
       fpsReadout: '实时帧率',
       perfReadout: '帧耗时分解',
+      diagRecord: '诊断日志记录',
+      diagMark: '标记当前时刻',
       pathEditorOn: '路径编辑模式',
       pathAddMode: '加点模式',
       newPath: '新建路径',
@@ -583,6 +587,8 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       targetFps: 'Target Frame Rate',
       fpsReadout: 'Live FPS',
       perfReadout: 'Frame breakdown',
+      diagRecord: 'Diagnostic log',
+      diagMark: 'Mark this moment',
       pathEditorOn: 'Path Edit Mode',
       pathAddMode: 'Add-Point Mode',
       newPath: 'New Path',
