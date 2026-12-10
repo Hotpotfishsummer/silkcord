@@ -148,8 +148,11 @@ fn pass_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
     v = (v + vec3<f32>(extF.x, gravY * gScale + extF.y, extF.z) * h) * dampFactor;
     p = p + v * h;
 
-    let target = rp.xyz - rn.xyz * creep;
-    let delta = p - target;
+    // NB: 'target' is a reserved keyword in WGSL — naming this anchorPt.
+    // (This exact identifier made the module fail to compile on the
+    // user's Intel adapter while looking perfectly valid in review.)
+    let anchorPt = rp.xyz - rn.xyz * creep;
+    let delta = p - anchorPt;
     let dn = dot(delta, rn.xyz);
     let tang = delta - rn.xyz * dn;
     p = p - rn.xyz * (dn * wNorm) - tang * wTang;

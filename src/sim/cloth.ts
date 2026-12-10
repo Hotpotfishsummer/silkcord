@@ -72,6 +72,12 @@ export function stockingFabric(denier: number): FabricSpec {
   };
 }
 
+/**
+ * Max dynamic fold-lift shell bonus (m) at full knee flexion, before
+ * row/sector weights. See step() pass 3d.
+ */
+const FOLD_LIFT_MAX = 0.01;
+
 const DEFAULT_CLOTH = {
   thickness: 0.0025,
   stretchCompliance: 1e-5,
@@ -106,6 +112,13 @@ export class Cloth {
   private readonly clearance: Float32Array;
   /** Per-vertex flag: anchor released this substep due to extreme local stretch. */
   private readonly anchorRelease: Uint8Array;
+  /** Per-vertex fold-lift weight (stocking knee band; 0 elsewhere). */
+  private readonly foldWeight: Float32Array;
+  private readonly hasFoldWeights: boolean;
+  /** Per-vertex fold pair index (joint whose flexion activates the lift). */
+  private readonly foldPair: Int8Array;
+  private readonly foldParts: [BodyPart, BodyPart][] = [];
+  private readonly foldActivation: Float32Array;
   private readonly rsHit: RenderSurfaceHit = { distance: 0, nx: 0, ny: 1, nz: 0 };
 
   private readonly collider: BodyCollider;
@@ -193,6 +206,10 @@ export class Cloth {
        * transition row, whose triangles straddle the knee kink.
        */
       allowanceAt?: (r: number) => number;
+      /** Dynamic fold-lift weight for a grid row (see step() pass 3d). */
+      foldWeightAt?: (r: number) => number;
+      /** Joint parts whose relative flexion activates the fold lift. */
+      foldParts?: [BodyPart, BodyPart];
     }
     const pieces: GarmentPiece[] = [];
     if (opts.preset === 'stockings') {
@@ -260,6 +277,10 @@ export class Cloth {
           // dip ~1.2mm deeper than the base allowance covers (measured,
           // tools/facet-clearance.ts); give rows 7-8 a local bump.
           allowanceAt: (r) => 0.0012 * Math.exp(-(((r - 7.5) / 1.3) ** 2)),
+          // Knee-fold band (transition row + proximal shin): where the
+          // medial silhouette recedes at deep flexion (pass 3d).
+          foldWeightAt: (r) => Math.exp(-(((r - 9) / 2.2) ** 2)),
+          foldParts: [thigh, shin],
         });
       }
     } else {
@@ -311,6 +332,11 @@ export class Cloth {
     this.calmVel = new Float32Array(n * 3);
     this.clearance = new Float32Array(n);
     this.anchorRelease = new Uint8Array(n);
+    this.foldWeight = new Float32Array(n);
+    this.hasFoldWeights = pieces.some((p) => p.foldWeightAt !== undefined);
+    this.foldPair = new Int8Array(n).fill(-1);
+    for (const p of pieces) if (p.foldParts) this.foldParts.push(p.foldParts);
+    this.foldActivation = new Float32Array(this.foldParts.length);
 
     this.cActive = new Uint8Array(n);
     this.cPx = new Float32Array(n);
@@ -351,8 +377,10 @@ export class Cloth {
             piece.point(r, c, v);
             let renderLift = 0;
             let conformed = false;
+            let genNx = 0;
             let allowance = piece.conform ? FACET_ALLOWANCE : 0;
             if (this.collider.query(v.x, v.y, v.z, this.thickness, 0.06, this.hit)) {
+              genNx = this.hit.nx;
               if (piece.conform) {
                 // Row-profile allowance (the knee-kink bump) applies only
                 // where the surface faces the body's front (+Z world):
@@ -409,6 +437,15 @@ export class Cloth {
             }
             const idx = cursor++;
             this.clearance[idx] = allowance + renderLift;
+            // Sector weight: the silhouette that recedes is the
+            // medial/lateral one, so weight by |world X normal| at
+            // generation — back/front-centre vertices (popliteal
+            // crush / patella) get ~no lift and cannot be pushed
+            // into the opposing wall of the fold.
+            this.foldWeight[idx] = piece.foldWeightAt
+              ? piece.foldWeightAt(r) * Math.pow(Math.abs(genNx), 2.5)
+              : 0;
+            this.foldPair[idx] = piece.foldParts ? this.foldParts.indexOf(piece.foldParts) : -1;
             this.pos[idx * 3] = v.x;
             this.pos[idx * 3 + 1] = v.y;
             this.pos[idx * 3 + 2] = v.z;
@@ -575,6 +612,16 @@ export class Cloth {
     // current pose — without it the contact planes silently freeze at
     // the build pose while the limbs move.
     this.collider.beginStep();
+    // Fold-lift activation from joint flexion: angle between the two
+    // part axes (local +Y = proximal->distal), ramped 0.6..1.6 rad.
+    for (let f = 0; f < this.foldParts.length; f++) {
+      const [pa, pb] = this.foldParts[f];
+      const ea = pa.matrix.elements;
+      const eb = pb.matrix.elements;
+      const dot = ea[4] * eb[4] + ea[5] * eb[5] + ea[6] * eb[6];
+      const angle = Math.acos(Math.min(Math.max(dot, -1), 1));
+      this.foldActivation[f] = Math.min(Math.max((angle - 0.6) / 1.0, 0), 1);
+    }
     const n = this.vertexCount;
     const dtSub = dt / substeps;
     const dtSubSq = dtSub * dtSub;
@@ -659,9 +706,21 @@ export class Cloth {
           if (w === 0) continue;
           const idx = i * 3;
           const m = this.anchorParts[pi].matrix.elements;
-          const lx = this.anchorLocal[idx];
+          let lx = this.anchorLocal[idx];
           const ly = this.anchorLocal[idx + 1];
-          const lz = this.anchorLocal[idx + 2];
+          let lz = this.anchorLocal[idx + 2];
+          // Fold lift, anchor side: at deep flexion the fold band's
+          // home ring expands radially so the tether pulls the cloth
+          // OUT to the lifted silhouette instead of fighting it.
+          if (this.foldWeight[i] > 0.02 && this.foldPair[i] >= 0) {
+            const lift = FOLD_LIFT_MAX * this.foldWeight[i] * this.foldActivation[this.foldPair[i]];
+            const radial = Math.hypot(lx, lz);
+            if (lift > 0 && radial > 1e-6) {
+              const f = (radial + lift) / radial;
+              lx *= f;
+              lz *= f;
+            }
+          }
           const tx = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
           const ty = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
           const tz = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
@@ -832,7 +891,12 @@ export class Cloth {
           // contact's business and must not be propped open by this
           // pass — it measurably delayed calmPose recovery.
           if (this.hit.distance >= -0.003) continue;
-          const push = -this.hit.distance;
+          // Exact barycentric correction: moving the endpoints by
+          // push*(1-t) and push*t moves the sampled point by only
+          // push*((1-t)^2+t^2), systematically under-correcting the
+          // chord (by 2x at the midpoint). Scale by the reciprocal so
+          // the sampled point itself reaches the contact shell.
+          const push = -this.hit.distance / ((1 - t) * (1 - t) + t * t);
           // Corrections are applied to prevPos as well: this pass is
           // a shape repair, not an impulse — if it registered as
           // velocity, the calmPose speed gate would read the repaired
@@ -898,7 +962,11 @@ export class Cloth {
             thickness + (this.clearance[ia] + this.clearance[ib] + this.clearance[ic]) / 3;
           if (!this.collider.query(mx, my, mz, probe, 0.05, this.hit)) continue;
           if (this.hit.distance >= -0.003) continue; // deep-cut gate, as in 3b
-          const pushThird = -this.hit.distance / 3;
+          // Exact centroid correction: moving every vertex by the full
+          // push moves the centroid by the full push (push/3 each would
+          // move it by only push/3 and leave the triangle interior
+          // buried under the bulge it spans).
+          const pushThird = -this.hit.distance;
           for (const vIdx of [ia, ib, ic]) {
             if (this.invMass[vIdx] === 0) continue;
             const v3 = vIdx * 3;
@@ -909,6 +977,51 @@ export class Cloth {
             this.prevPos[v3 + 1] += this.hit.ny * pushThird;
             this.prevPos[v3 + 2] += this.hit.nz * pushThird;
           }
+        }
+      }
+
+      // 3d. Fold-silhouette lift. At deep knee flexion the stocking's
+      // knee band (transition row + proximal shin) is stretched hard
+      // around the joint, and its medial silhouette recedes inside the
+      // skin's: the cloth vertices sit on their contact shell, but the
+      // skin surface between/behind them bulges further toward the
+      // midline than the cloth triangles spanning the fold, so from
+      // the medial side shin-back skin shows through a band several
+      // mm deep (tools/fold-probe-medial.ts: ~4,500 px/leg at 1.9 rad,
+      // vs 48 px front / 19 px rear — front/rear probes cannot see
+      // it). A static clearance allowance over the band fixes the
+      // silhouette but floats the garment at rest (looseness gates
+      // fail), so the extra shell is DYNAMIC: it ramps in with the
+      // knee flexion angle (0.6..1.6 rad between the thigh/shin
+      // axes) and is zero at rest. The anchor and calmPose homes
+      // expand radially by the same amount (see those passes), so
+      // the tethers pull the cloth out to the lifted silhouette
+      // instead of fighting the contact shell — a contact-only
+      // bonus measurably loses that fight. Sector weights (set at
+      // generation) confine the lift to the medial/lateral
+      // silhouette; back/front-centre vertices get ~none, so the
+      // popliteal crush is not pried into the opposing wall.
+      // Corrections are velocity-neutral (pos + prevPos), like the
+      // interior-contact passes above.
+      if (this.hasFoldWeights) {
+        const FOLD_LIFT = FOLD_LIFT_MAX;
+        for (let i = 0; i < n; i++) {
+          const wgt = this.foldWeight[i];
+          if (wgt < 0.02 || this.invMass[i] === 0) continue;
+          const act = this.foldPair[i] >= 0 ? this.foldActivation[this.foldPair[i]] : 0;
+          const bonus = FOLD_LIFT * wgt * act;
+          if (bonus < 0.0005) continue;
+          const idx = i * 3;
+          const probe = thickness + this.clearance[i] + bonus;
+          if (!this.collider.query(this.pos[idx], this.pos[idx + 1], this.pos[idx + 2], probe, 0.02, this.hit)) continue;
+          if (this.hit.distance >= 0) continue;
+          const push = -this.hit.distance;
+          this.pos[idx] += this.hit.nx * push;
+          this.pos[idx + 1] += this.hit.ny * push;
+          this.pos[idx + 2] += this.hit.nz * push;
+          this.prevPos[idx] += this.hit.nx * push;
+          this.prevPos[idx + 1] += this.hit.ny * push;
+          this.prevPos[idx + 2] += this.hit.nz * push;
         }
       }
 
@@ -951,9 +1064,18 @@ export class Cloth {
         if (gate <= 0) continue;
         const wgt = this.calmBlend * (gate > 1 ? 1 : gate);
         const m = this.anchorParts[pi].matrix.elements;
-        const lx = this.calmLocal[idx];
+        let lx = this.calmLocal[idx];
         const ly = this.calmLocal[idx + 1];
-        const lz = this.calmLocal[idx + 2];
+        let lz = this.calmLocal[idx + 2];
+        if (this.foldWeight[i] > 0.02 && this.foldPair[i] >= 0) {
+          const lift = FOLD_LIFT_MAX * this.foldWeight[i] * this.foldActivation[this.foldPair[i]];
+          const radial = Math.hypot(lx, lz);
+          if (lift > 0 && radial > 1e-6) {
+            const f = (radial + lift) / radial;
+            lx *= f;
+            lz *= f;
+          }
+        }
         const tx = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
         const ty = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
         const tz = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
