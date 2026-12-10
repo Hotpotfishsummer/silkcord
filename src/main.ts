@@ -992,6 +992,12 @@ let lastSyncedVrmVer = -1;
 let gpuStepCounter = 0;
 let fpsFrames = 0;
 let fpsWindowStart = performance.now();
+// Per-phase frame cost (ms/frame, averaged over the fps window) so a low
+// fps report says WHERE the time goes: pose solve+skin sync / tissue /
+// rope+cloth / views+render. Auto-degrade 120->60 once if the machine
+// clearly cannot sustain the 120 Hz target (3 steps/frame spiral).
+const perfAcc = { pose: 0, tissue: 0, clothRope: 0, render: 0 };
+let autoDroppedTarget = false;
 
 function stepActiveSoftTissue(
   sim: SoftTissueSim,
@@ -1052,11 +1058,14 @@ function stepActiveSoftTissue(
 }
 
 function frame(): void {
+  const frameT0 = performance.now();
   const stepDt = settings.targetFps === '120' ? 1 / 120 : FIXED_DT;
   const maxSubFrames = settings.targetFps === '120' ? 3 : 4;
   accumulator += Math.min(clock.getDelta(), 0.05);
 
   let steps = 0;
+  let tissueMs = 0;
+  let clothRopeMs = 0;
   while (accumulator >= stepDt && steps < maxSubFrames) {
     const sig =
       activeTies.map((t) => t.id).join(',') +
@@ -1098,7 +1107,9 @@ function frame(): void {
         );
         lastSyncedProcVer = ver;
       }
+      const tTissue0 = performance.now();
       stepActiveSoftTissue(procSoftTissue, procGpuAccel, stepDt);
+      tissueMs += performance.now() - tTissue0;
     } else if (settings.bodyMode === 'vrm_soft') {
       body.setPose(applied);
       body.updatePartsOnly();
@@ -1109,11 +1120,14 @@ function frame(): void {
         vrmGpuAccel?.syncRestSurface(vrmSubdiv.data, vrmPosedPos, vrmPosedNorm);
         lastSyncedVrmVer = ver;
       }
+      const tTissue0 = performance.now();
       stepActiveSoftTissue(vrmSoftTissue, vrmGpuAccel, stepDt);
+      tissueMs += performance.now() - tTissue0;
     } else {
       body.setPose(applied);
       body.update();
     }
+    const tCloth0 = performance.now();
     for (const entry of entries) {
       if (!entry.editing) entry.rope.step(stepDt);
     }
@@ -1127,16 +1141,34 @@ function frame(): void {
         );
       }
     }
+    clothRopeMs += performance.now() - tCloth0;
     accumulator -= stepDt;
     steps++;
   }
   if (steps === maxSubFrames) accumulator = 0;
+  const stepsEnd = performance.now();
+  perfAcc.tissue += tissueMs;
+  perfAcc.clothRope += clothRopeMs;
+  perfAcc.pose += Math.max(0, stepsEnd - frameT0 - tissueMs - clothRopeMs);
 
   fpsFrames++;
   const now = performance.now();
   if (now - fpsWindowStart >= 500) {
     const fps = Math.round((fpsFrames * 1000) / (now - fpsWindowStart));
-    settings.fpsReadout = `${fps} fps (${settings.targetFps} Hz target)`;
+    const inv = 1 / Math.max(1, fpsFrames);
+    settings.fpsReadout =
+      `${fps} fps (${settings.targetFps} Hz) ` +
+      `姿态${(perfAcc.pose * inv).toFixed(1)} 组织${(perfAcc.tissue * inv).toFixed(1)} ` +
+      `布绳${(perfAcc.clothRope * inv).toFixed(1)} 渲染${(perfAcc.render * inv).toFixed(1)}ms`;
+    perfAcc.pose = perfAcc.tissue = perfAcc.clothRope = perfAcc.render = 0;
+    // 120 Hz target on a machine that cannot sustain it spirals: up to
+    // 3 steps/frame, each step's cost paid 3x per rendered frame. Drop
+    // to the 60 Hz design point once; a manual re-select is respected.
+    if (!autoDroppedTarget && settings.targetFps === '120' && fps < 45 && now > 4000) {
+      autoDroppedTarget = true;
+      settings.targetFps = '60';
+      panel.updateDisplay();
+    }
     panel.updateGpuStatusDisplay();
     fpsFrames = 0;
     fpsWindowStart = now;
@@ -1203,6 +1235,7 @@ function frame(): void {
   pathEditor.update();
   pressureMapView.updateMatrices();
   renderer.render(scene, camera);
+  perfAcc.render += performance.now() - stepsEnd;
 
   requestAnimationFrame(frame);
 }
