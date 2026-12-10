@@ -65,6 +65,23 @@ silkcord 前几轮调研已验证的项目。每条注明「对我们有什么�
   裙摆/头发链时的直接参照。它无碰撞、无身体曲线约束，正是我们
   BVH 碰撞 + bind anchors 已覆盖的差异点；烘焙导出不采用。
 
+### tinyNeDO — https://github.com/wrong-nebula/tinyNeDO
+- WebGPU 神经物理求解器（26.8 KB FP16 权重、3 层多重网格 V-cycle
+  学习型优化器；布料/四面体软体/Cosserat 杆/ABD 刚体，Apache-2.0，
+  2026-12-07 新仓库）。详见同目录 `tinynedo/ANALYSIS.md`。
+- **对我们**：只借架构不换求解器——零读回 GPU 耦合（对照我们 GPU
+  组织读回滞后致布料崩坏）、GPU Mesh-to-SDF 烘焙（`bodySdf.ts` 的
+  升级路径）、Planar-DAT 自接触（绳-绳碰撞参照）。学习型黑箱与
+  可行性验证的压力可测量性冲突，明确不采用其求解器本体。
+
+### blender-clothing skill — https://claudecode.directory/skills/el4cteo/blender-skills/blender-clothing
+- Blender 游戏服装制作技能（提取+外扩、权重转移、隐藏身体面、
+  垂放、morph 同步、穿模检查）。详见同目录
+  `blender-clothing/ANALYSIS.md`。
+- **对我们**：ease/厚度经验值校准宽松服装起点；法线射线 poke check
+  可补 z-buffer 覆盖探针的背向盲区；隐藏被覆盖皮肤登记为可选
+  渲染模式（默认不开，压力可视化需要完整皮肤）。
+
 ## 三、人体模型与动作（中期储备）
 
 ### MakeHuman / MPFB — http://www.makehumancommunity.org
