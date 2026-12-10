@@ -56,6 +56,15 @@ silkcord 前几轮调研已验证的项目。每条注明「对我们有什么�
 - 同目录 `filament/` 下有完整静态分析与原始快照：贴身衣服手感与材质
   表达的产品级参照。
 
+### Kinetiq Jiggle Bones — https://doc.thirdrez.com/docs/kinetiq-engine/physics/jiggle-bones
+- 浏览器动画工具的骨骼链 Verlet 次级运动（裙摆/头发/配饰 + Breasts/
+  Butt/Belly volume bones），可烘焙关键帧导出。详见同目录
+  `kinetiq/ANALYSIS.md`。
+- **对我们**：预设包 + Stiffness/Gravity/Air Drag/Blend 四滑杆的面板
+  形态、Max Stretch 防橡皮筋、材质调参经验值——将来服装层扩展到
+  裙摆/头发链时的直接参照。它无碰撞、无身体曲线约束，正是我们
+  BVH 碰撞 + bind anchors 已覆盖的差异点；烘焙导出不采用。
+
 ## 三、人体模型与动作（中期储备）
 
 ### MakeHuman / MPFB — http://www.makehumancommunity.org
