@@ -10,6 +10,7 @@ import { createHighPerfWebGLRenderer, probeGpuCapabilities } from './render/gpuC
 import { RopeTube } from './render/ropeTube';
 import { SoftTissueView } from './render/softTissueView';
 import { Cloth } from './sim/cloth';
+import { RenderSurface } from './sim/renderSurface';
 import { coupleRopesAndCloth } from './sim/coupling';
 import { SoftTissueSim } from './sim/softTissue';
 import { SoftTissueGpuAccelerator } from './sim/softTissueGpu';
@@ -27,6 +28,8 @@ import {
   type Tie,
 } from './sim/ties';
 import { buildValidationReport, type Finding } from './sim/validate';
+import { PressureMap } from './sim/pressureMap';
+import { PressureMapView } from './render/pressureMapView';
 import { measureRemainingRom, type RomDirection } from './sim/rom';
 import { PATTERN_INFO, patternPose } from './sim/patterns';
 import { Rope } from './sim/rope';
@@ -157,6 +160,37 @@ const clothMaterial = new THREE.MeshStandardMaterial({
   side: THREE.DoubleSide,
 });
 
+/**
+ * Strain sheen (Filament's elongation-driven fabric look): the cloth view
+ * feeds a per-vertex `aStrain` attribute; stretched fabric gets glossier
+ * (roughness -> 0.22), slightly brighter, and — for transparent fabrics
+ * like stockings — thinner (alpha down), priced by uClothSheen strength.
+ */
+const clothSheenUniform = { value: 0.7 };
+clothMaterial.onBeforeCompile = (shader) => {
+  shader.uniforms.uClothSheen = clothSheenUniform;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute float aStrain;\nvarying float vStrain;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStrain = aStrain;');
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying float vStrain;\nuniform float uClothSheen;')
+    .replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      {
+        float strainN = clamp(vStrain / 0.30, 0.0, 1.0);
+        diffuseColor.a *= 1.0 - strainN * 0.45 * uClothSheen;
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.3 + vec3(0.04), strainN * uClothSheen * 0.55);
+      }`,
+    )
+    .replace(
+      '#include <roughnessmap_fragment>',
+      `#include <roughnessmap_fragment>
+      roughnessFactor = mix(roughnessFactor, 0.22, clamp(vStrain / 0.25, 0.0, 1.0) * uClothSheen);`,
+    );
+};
+clothMaterial.customProgramCacheKey = () => 'cloth-sheen-v1';
+
 const settings: Settings = {
   pose: {
     shoulderL: 0.15,
@@ -191,11 +225,14 @@ const settings: Settings = {
   crossFlip: false,
   ropeRadius: 0.005,
   clothPreset: 'none',
+  clothDenier: 40,
+  clothSheen: 0.7,
   tightness: 0.9,
   friction: 0.75,
   skinSoftness: 0.7,
   showTension: false,
   showPressure: false,
+  pressureMapMode: 'off',
   showJointHandles: true,
   bodyMode: 'vrm_soft',
   tissueTool: 'drag',
@@ -243,6 +280,11 @@ interface RopeEntry {
 }
 
 const entries: RopeEntry[] = [];
+/** Session-wide historical pressure accumulation (risk-zone map). */
+const pressureMap = new PressureMap();
+const pressureMapView = new PressureMapView();
+scene.add(pressureMapView.object);
+pressureMapView.syncParts(body.parts);
 /** Active rope ties constraining the pose (e.g. the double column tie of a figure-8 wrist binding). */
 let activeTies: Tie[] = [];
 /** Phase-2 path editor state: the entry being edited (its rope is paused). */
@@ -251,6 +293,8 @@ let pathEditorOn = false;
 let pathEntrySeq = 0;
 let cloth: Cloth | null = null;
 let clothView: ClothView | null = null;
+/** Fixed steps since the GPU accelerator last delivered a fresh frame. */
+let gpuStaleSteps = 0;
 
 function rebuildCloth(): void {
   if (clothView) {
@@ -261,7 +305,38 @@ function rebuildCloth(): void {
   cloth = null;
   if (settings.clothPreset === 'none') return;
 
-  cloth = new Cloth(activeCollider(), activeParts(), { preset: settings.clothPreset });
+  // Hand the cloth a snapshot of the surface its collider actually
+  // measures against (each collider exposes it as renderMesh: the mesh
+  // collider's skinned mesh, the soft-tissue sim's deformed mesh).
+  // Tight garments conform to that surface. Snapshotting any OTHER
+  // surface (e.g. the rigid skinToWorld mesh while the collider is the
+  // deformable tissue) makes the per-vertex lift fight the collider —
+  // on the thigh, where tissue sag is largest, that crumples the
+  // garment. Consistency between the two is the invariant that matters.
+  let renderSurface: RenderSurface | undefined;
+  if (settings.clothPreset === 'stockings') {
+    const rm = (activeCollider() as { renderMesh?: { positions: Float32Array; normals: Float32Array; indices: Uint32Array } }).renderMesh;
+    if (rm) renderSurface = new RenderSurface(rm.positions, rm.normals, rm.indices);
+  }
+  cloth = new Cloth(activeCollider(), activeParts(), {
+    preset: settings.clothPreset,
+    denier: settings.clothDenier,
+    renderSurface,
+  });
+  // Stockings get the Filament look: near-black knit, sheerer at low denier
+  // (coverage grows with denier, as in its shader model).
+  if (settings.clothPreset === 'stockings') {
+    clothMaterial.color.setHex(0x1f1a17);
+    clothMaterial.roughness = 0.55;
+    clothMaterial.transparent = true;
+    clothMaterial.opacity = THREE.MathUtils.clamp(0.35 + settings.clothDenier * 0.0045, 0, 0.95);
+  } else {
+    clothMaterial.color.setHex(0x6c829c);
+    clothMaterial.roughness = 0.88;
+    clothMaterial.transparent = false;
+    clothMaterial.opacity = 1;
+  }
+  clothMaterial.needsUpdate = true;
   clothView = new ClothView(cloth, clothMaterial);
   scene.add(clothView.mesh);
 }
@@ -303,6 +378,7 @@ function applyBodyMode(): void {
   tissueControls.setSim(activeSoftTissue());
   tissueControls.setEnabled(isSoft);
   jointControls.setVisible(!isProc && settings.showJointHandles && !pathEditorOn);
+  pressureMapView.syncParts(activeParts());
 
   if (isVrmSoft) {
     vrmSubdiv.skinToWorld(vrmPosedPos, vrmPosedNorm);
@@ -314,6 +390,7 @@ function applyBodyMode(): void {
     procSoftTissue.reset();
     procGpuAccel?.reset(proceduralBody.posedPositions);
   }
+  gpuStaleSteps = 0;
   syncTissueParams();
   rebuildCloth();
   rebuild();
@@ -330,7 +407,9 @@ function syncSimParams(): void {
 function syncDisplay(): void {
   ropeMaterial.color.setHex(settings.showTension || settings.showPressure ? 0xffffff : 0xb08a5a);
   hud.setTensionVisible(settings.showTension);
-  hud.setPressureVisible(settings.showPressure);
+  hud.setPressureVisible(settings.showPressure || settings.pressureMapMode !== 'off');
+  pressureMapView.setVisible(settings.pressureMapMode !== 'off');
+  clothSheenUniform.value = settings.clothSheen;
   jointControls.setVisible(settings.bodyMode === 'vrm' && settings.showJointHandles && !pathEditorOn);
 }
 
@@ -342,6 +421,7 @@ function clearRopes(): void {
   }
   entries.length = 0;
   activeTies = [];
+  pressureMap.reset();
   if (editEntry) {
     // The edited rope is gone: detach the editor (its mode flag is reset by
     // setPathEditor so joint handles come back consistently).
@@ -703,6 +783,7 @@ const panel = buildPanel(
         }),
         ties: activeTies.map((t) => ({ id: t.id, violationMm: tieViolation(body.parts, t) * 1000 })),
         selfCollision: hits.length > 0 ? { a: hits[0].a, b: hits[0].b, depthMm: hits[0].depth * 1000 } : null,
+        pressureZone: pressureMap.worst(),
       });
       const fill = (tpl: string, values: Record<string, number | string>): string =>
         Object.entries(values).reduce((s, [k, v]) => s.replace(`{${k}}`, String(v)), tpl);
@@ -712,6 +793,8 @@ const panel = buildPanel(
         switch (f.code) {
           case 'pressure':
             return `${icon} ${fill(msg.report.pressure, { peak: v.peakKpa, band: msg.report.pressureBands[String(v.band)] ?? String(v.band) })}`;
+          case 'pressure-zone':
+            return `${icon} ${fill(msg.report.pressureZone, { part: msg.parts[String(v.part)] ?? String(v.part), peak: v.peakKpa, dose: v.doseKpaS })}`;
           case 'knot-locked':
             return `${icon} ${fill(msg.report.knotLocked, { kind: msg.knots[String(v.kind)] ?? String(v.kind), latched: v.latched, locking: v.locking })}`;
           case 'knot-friction':
@@ -912,8 +995,20 @@ function stepActiveSoftTissue(
       entries.map((e) => e.rope),
     );
     if (accel.consumeLatest(sim.renderMesh.positions, sim.compression, sim.bulge, sim.creep)) {
+      gpuStaleSteps = 0;
       const refitBvh = entries.length > 0 ? gpuStepCounter % 2 === 0 : gpuStepCounter % 6 === 0;
       sim.commitExternalUpdate(refitBvh);
+    } else if (++gpuStaleSteps > 120) {
+      // Watchdog: the GPU pipeline accepted dispatches for ~1-2 s of sim
+      // time without ever delivering a frame (readback stall / silent
+      // driver failure). The tissue would sit frozen at its rest shape —
+      // no sag, no jiggle, no rope indentation — with no error surfaced.
+      // Fall back to the CPU solver, which continues from the last
+      // delivered positions, and say so on the status line.
+      settings.gpuCompute = false;
+      settings.gpuStatus = 'CPU Fallback (GPU readback stalled)';
+      gpuStaleSteps = 0;
+      panel.updateDisplay();
     }
   } else {
     if (settings.gpuCompute && accel && !accel.isHealthy) {
@@ -1046,6 +1141,22 @@ function frame(): void {
       const robust = top.length > 0 ? top.reduce((s, v) => s + v, 0) / top.length : 0;
       e.peakEma = e.peakEma === undefined ? robust : Math.max(e.peakEma * 0.9, robust);
     }
+    // Historical pressure map: splat this sample window (6 frames = 0.1s)
+    // into the per-part accumulation grids (peak + pressure×time dose).
+    // Per-particle lambda pressure spikes far above the sustained level,
+    // so samples are clipped to 2x the rope's robust peak (the top-3 EMA
+    // computed just above): zone location and dose ratios stay meaningful
+    // without one-step spikes dominating the historical peak.
+    for (const e of entries) {
+      if (e.editing) continue;
+      const cap = Math.max(500, 2 * (e.peakEma ?? 0));
+      for (const s of e.rope.pressureSamples()) {
+        pressureMap.record(s.part, s.t, s.theta, Math.min(s.pressurePa, cap), 0.1);
+      }
+    }
+    if (settings.pressureMapMode !== 'off') {
+      pressureMapView.update(pressureMap, settings.pressureMapMode);
+    }
   }
   clothView?.update();
   for (const { rope, tube } of entries) {
@@ -1061,6 +1172,7 @@ function frame(): void {
   controls.update();
   jointControls.update();
   pathEditor.update();
+  pressureMapView.updateMatrices();
   renderer.render(scene, camera);
 
   requestAnimationFrame(frame);

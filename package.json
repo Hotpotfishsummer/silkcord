@@ -27,10 +27,17 @@
     "poe:knots": "tsx tools/knots.ts",
     "poe:validate": "tsx tools/validate.ts",
     "poe:soft-tissue": "tsx tools/soft-tissue.ts",
+    "poe:chest-jiggle": "tsx tools/chest-jiggle.ts",
     "poe:knot-app": "tsx tools/knot-app.ts",
     "poe:perf": "tsx tools/perf.ts",
     "poe:params": "tsx tools/params.ts",
-    "poe:path-editor": "tsx tools/path-editor.ts"
+    "poe:path-editor": "tsx tools/path-editor.ts",
+    "poe:stockings": "tsx tools/stockings.ts",
+    "poe:pressure-map": "tsx tools/pressure-map.ts",
+    "poe:stockings-vrm": "tsx tools/stockings-vrm.ts",
+    "poe:rs-poison": "tsx tools/rs-poison.ts",
+    "poe:facet-clearance": "tsx tools/facet-clearance.ts",
+    "poe:knee-coverage": "tsx tools/knee-coverage.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "0.21.0",

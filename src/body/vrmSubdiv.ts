@@ -271,7 +271,16 @@ export function buildSubdividedVrmSkin(skinnedMesh: THREE.SkinnedMesh): Subdivid
     let thick = 0.004;
     let soft = 0.0;
 
-    if (
+    if (bestBone.includes('Bust')) {
+      // VRoid secondary breast bones (J_Sec_L/R_Bust1/2) dominate the bust
+      // surface itself. They match no other branch, so without this case
+      // the bust fell through to soft = 0 and was hard-pinned to the rest
+      // surface — the whole body jiggled except the chest. The bust is the
+      // softest, thickest tissue on the model: give it the full range.
+      const front = clamp(-nz, 0, 1);
+      thick = 0.016 + 0.018 * front;
+      soft = 0.72 + 0.28 * front;
+    } else if (
       bestBone.includes('Neck') ||
       bestBone.includes('Head') ||
       bestBone.includes('Hand') ||

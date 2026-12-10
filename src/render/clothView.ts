@@ -18,6 +18,10 @@ export class ClothView {
       new THREE.BufferAttribute(cloth.norm, 3).setUsage(THREE.DynamicDrawUsage),
     );
     this.geometry.setAttribute('uv', new THREE.BufferAttribute(cloth.uvs, 2));
+    this.geometry.setAttribute(
+      'aStrain',
+      new THREE.BufferAttribute(cloth.strain, 1).setUsage(THREE.DynamicDrawUsage),
+    );
     this.geometry.setIndex(new THREE.BufferAttribute(cloth.indices, 1));
 
     this.mesh = new THREE.Mesh(this.geometry, material);
@@ -28,8 +32,10 @@ export class ClothView {
 
   update(): void {
     this.cloth.recomputeNormals();
+    this.cloth.computeStrain();
     this.geometry.attributes.position.needsUpdate = true;
     this.geometry.attributes.normal.needsUpdate = true;
+    this.geometry.attributes.aStrain.needsUpdate = true;
   }
 
   dispose(): void {

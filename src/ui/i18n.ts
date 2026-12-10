@@ -41,6 +41,7 @@ export interface I18nMessages {
     overallNote: string;
     overallWarn: string;
     pressure: string;
+    pressureZone: string;
     knotLocked: string;
     knotFriction: string;
     knotSlipping: string;
@@ -87,7 +88,10 @@ export interface I18nMessages {
     skinSoftness: string;
     showTension: string;
     showPressure: string;
+    pressureMapMode: string;
     clothPreset: string;
+    clothDenier: string;
+    clothSheen: string;
     demoCorset: string;
     measureRom: string;
     validateReport: string;
@@ -168,6 +172,7 @@ export interface I18nMessages {
   knots: Record<string, string>;
   parts: Record<string, string>;
   clothPresets: Record<string, string>;
+  pressureMapModes: Record<string, string>;
   bodyModes: Record<string, string>;
   tissueTools: Record<string, string>;
   tissueViews: Record<string, string>;
@@ -216,6 +221,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       overallNote: '总体：有注意事项',
       overallWarn: '总体：有警告',
       pressure: '峰值压力 {peak} kPa（{band}）',
+      pressureZone: '历史压力峰值区 {part}：{peak} kPa（累积剂量 {dose} kPa·s）',
       knotLocked: '绳结 {kind}：已锁定（{latched}/{locking}）',
       knotFriction: '绳结 {kind}：仅摩擦保持，最大滑移 {slip} mm',
       knotSlipping: '绳结 {kind}：正在滑脱，最大滑移 {slip} mm',
@@ -268,7 +274,10 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       skinSoftness: '皮肤柔软度',
       showTension: '显示张力热力图',
       showPressure: '显示压力热力图',
+      pressureMapMode: '历史压力图（上身）',
       clothPreset: '布料服装',
+      clothDenier: '丝袜丹尼尔 (D)',
+      clothSheen: '应变光泽/变薄',
       demoCorset: '演示：束腰布带 + 绳索耦合',
       measureRom: '测量剩余活动范围',
       validateReport: '生成验证报告',
@@ -381,6 +390,12 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       none: '无布料（纯白模）',
       corset_band: '束腰/裹胸布带 (Corset)',
       skirt_wrap: '裹身短裙 (Skirt Wrap)',
+      stockings: '丝袜（紧身）',
+    },
+    pressureMapModes: {
+      off: '关',
+      peak: '峰值',
+      dose: '剂量',
     },
     bodyModes: {
       vrm_soft: 'VRM 1:1 细分软组织版（推荐）',
@@ -483,6 +498,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       overallNote: 'Overall: Notes',
       overallWarn: 'Overall: Warnings',
       pressure: 'Peak pressure {peak} kPa ({band})',
+      pressureZone: 'Historical peak zone {part}: {peak} kPa (dose {dose} kPa·s)',
       knotLocked: 'Knot {kind}: locked ({latched}/{locking})',
       knotFriction: 'Knot {kind}: friction-held only, max slip {slip} mm',
       knotSlipping: 'Knot {kind}: slipping, max slip {slip} mm',
@@ -535,7 +551,10 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       skinSoftness: 'Skin Softness',
       showTension: 'Tension Heatmap',
       showPressure: 'Pressure Heatmap',
+      pressureMapMode: 'Pressure Map (on body)',
       clothPreset: 'Garment',
+      clothDenier: 'Stocking Denier (D)',
+      clothSheen: 'Strain Sheen/Thinning',
       demoCorset: 'Demo: Cinched Corset + Rope',
       measureRom: 'Measure Remaining ROM',
       validateReport: 'Build Validation Report',
@@ -648,6 +667,12 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       none: 'None (Base Mesh Only)',
       corset_band: 'Corset Band',
       skirt_wrap: 'Skirt Wrap',
+      stockings: 'Stockings (tight)',
+    },
+    pressureMapModes: {
+      off: 'Off',
+      peak: 'Peak',
+      dose: 'Dose',
     },
     bodyModes: {
       vrm_soft: 'VRM 1:1 Subdivided Soft-Tissue (Recommended)',

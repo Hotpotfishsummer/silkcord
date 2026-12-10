@@ -1189,6 +1189,33 @@ export class Rope {
     return this.pressures;
   }
 
+  /**
+   * Contact-pressure samples for the historical PressureMap: one entry per
+   * particle currently pressing, located in its bind part's local frame
+   * (t = axial fraction, theta = angle) from its CURRENT world position.
+   * Particles without a bind part (spans, bridges) are skipped.
+   */
+  pressureSamples(): { part: string; t: number; theta: number; pressurePa: number }[] {
+    const out: { part: string; t: number; theta: number; pressurePa: number }[] = [];
+    const inv = new THREE.Matrix4();
+    const v = new THREE.Vector3();
+    for (let i = 0; i < this.particleCount; i++) {
+      const p = this.pressures[i];
+      if (!(p > 0)) continue;
+      const bi = this.bPart[i];
+      if (bi < 0) continue;
+      const part = this.bindParts[bi];
+      v.set(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2]).applyMatrix4(inv.copy(part.matrix).invert());
+      out.push({
+        part: part.name,
+        t: THREE.MathUtils.clamp(v.y / part.length, 0, 1),
+        theta: Math.atan2(v.z, v.x),
+        pressurePa: p,
+      });
+    }
+    return out;
+  }
+
   /** Per-edge contact pressure (Pa), averaged from endpoint particles. */
   edgePressures(): Float32Array {
     return this.edgePress;

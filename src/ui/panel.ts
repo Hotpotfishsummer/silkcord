@@ -29,11 +29,16 @@ export interface Settings {
   crossFlip: boolean;
   ropeRadius: number;
   clothPreset: ClothPreset;
+  /** Stockings fabric denier (20/40/80/120); only used by the stockings preset. */
+  clothDenier: number;
+  /** Strain-sheen shader strength 0..1 (stretched fabric: glossier + thinner). */
+  clothSheen: number;
   tightness: number;
   friction: number;
   skinSoftness: number;
   showTension: boolean;
   showPressure: boolean;
+  pressureMapMode: 'off' | 'peak' | 'dose';
   showJointHandles: boolean;
   bodyMode: BodyMode;
   tissueTool: TissueToolMode;
@@ -134,7 +139,9 @@ const PATTERNS: WrapPattern[] = [
   'mermaid',
   'ebi',
 ];
-const CLOTH_PRESETS: ClothPreset[] = ['none', 'corset_band', 'skirt_wrap'];
+const CLOTH_PRESETS: ClothPreset[] = ['none', 'corset_band', 'skirt_wrap', 'stockings'];
+const CLOTH_DENIERS: number[] = [20, 40, 80, 120];
+const PRESSURE_MAP_MODES = ['off', 'peak', 'dose'];
 const KNOTS: (KnotKind | 'none')[] = ['none', 'lark', 'hitch', 'hitch2'];
 const BODY_MODES: BodyMode[] = ['vrm_soft', 'vrm', 'procedural'];
 const TISSUE_TOOLS: TissueToolMode[] = ['drag', 'poke', 'off'];
@@ -299,6 +306,12 @@ export function buildPanel(
   const clothPresetCtrl = clothFolder
     .add(settings, 'clothPreset', CLOTH_PRESETS)
     .onChange(callbacks.onClothChange);
+  const clothDenierCtrl = clothFolder
+    .add(settings, 'clothDenier', CLOTH_DENIERS)
+    .onChange(callbacks.onClothChange);
+  const clothSheenCtrl = clothFolder
+    .add(settings, 'clothSheen', 0, 1, 0.05)
+    .onChange(callbacks.onDisplayChange);
   const demoCorsetCtrl = clothFolder.add({ demoCorset: callbacks.onDemoCorset }, 'demoCorset');
 
   const sim = gui.addFolder(MESSAGES[initialLang].folders.physics);
@@ -316,6 +329,9 @@ export function buildPanel(
     .onChange(callbacks.onDisplayChange);
   const pressureCtrl = sim
     .add(settings, 'showPressure')
+    .onChange(callbacks.onDisplayChange);
+  const pressureMapCtrl = sim
+    .add(settings, 'pressureMapMode', PRESSURE_MAP_MODES)
     .onChange(callbacks.onDisplayChange);
 
   const pose = gui.addFolder(MESSAGES[initialLang].folders.pose);
@@ -552,11 +568,14 @@ export function buildPanel(
     disablePerTurnCtrl,
     radiusCtrl,
     clothPresetCtrl,
+    clothDenierCtrl,
+    clothSheenCtrl,
     tightnessCtrl,
     frictionCtrl,
     softnessCtrl,
     tensionCtrl,
     pressureCtrl,
+    pressureMapCtrl,
     bodyModeCtrl,
     gpuComputeCtrl,
     targetFpsCtrl,
@@ -627,6 +646,8 @@ export function buildPanel(
     measureRomCtrl.name(msg.labels.measureRom);
     validateCtrl.name(msg.labels.validateReport);
     clothPresetCtrl.name(msg.labels.clothPreset);
+    clothDenierCtrl.name(msg.labels.clothDenier);
+    clothSheenCtrl.name(msg.labels.clothSheen);
     demoCorsetCtrl.name(msg.labels.demoCorset);
 
     tightnessCtrl.name(msg.labels.tightness);
@@ -634,6 +655,8 @@ export function buildPanel(
     softnessCtrl.name(msg.labels.skinSoftness);
     tensionCtrl.name(msg.labels.showTension);
     pressureCtrl.name(msg.labels.showPressure);
+    pressureMapCtrl.name(msg.labels.pressureMapMode);
+    setOptionLabels(pressureMapCtrl, PRESSURE_MAP_MODES, msg.pressureMapModes);
 
     raiseArmCtrl.name(msg.labels.raiseArm);
     wristsFrontCtrl.name(msg.labels.wristsFront);

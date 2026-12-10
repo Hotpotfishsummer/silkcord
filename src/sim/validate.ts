@@ -35,11 +35,14 @@ export interface ValidationInput {
   ties: { id: string; violationMm: number }[];
   /** Worst self-collision hit, if any (depth in mm). */
   selfCollision: { a: string; b: string; depthMm: number } | null;
+  /** Worst historical pressure zone from the PressureMap, when available. */
+  pressureZone?: { part: string; peakPa: number; dosePaS: number } | null;
 }
 
 export type FindingCode =
   | 'no-ropes'
   | 'pressure'
+  | 'pressure-zone'
   | 'knot-none'
   | 'knot-locked'
   | 'knot-friction'
@@ -88,6 +91,19 @@ export function buildValidationReport(input: ValidationInput): { findings: Findi
 
     const penSeverity: Severity = rope.maxDepthMm <= 4.5 ? 'ok' : rope.maxDepthMm <= 8 ? 'note' : 'warn';
     push('penetration', penSeverity, { maxMm: Math.round(rope.maxDepthMm * 10) / 10 });
+  }
+
+  // Historical pressure zone: where pressure has accumulated over the
+  // session (peak + dose) per the PressureMap. Complements the
+  // instantaneous pressure above, which reads ~0 on a static wrap.
+  if (input.pressureZone && input.pressureZone.peakPa > 0) {
+    const band: PressureBandId = pressureBand(input.pressureZone.peakPa);
+    const severity: Severity = band === 'light' || band === 'comfort' ? 'ok' : band === 'above-comfort' ? 'note' : 'warn';
+    push('pressure-zone', severity, {
+      part: input.pressureZone.part,
+      peakKpa: Math.round(input.pressureZone.peakPa / 100) / 10,
+      doseKpaS: Math.round(input.pressureZone.dosePaS / 100) / 10,
+    });
   }
 
   if (input.ties.length > 0) {
