@@ -168,13 +168,15 @@ const clothMaterial = new THREE.MeshStandardMaterial({
  * like stockings — thinner (alpha down), priced by uClothSheen strength.
  */
 const clothSheenUniform = { value: 0.7 };
+const clothDamageUniform = { value: 1 };
 clothMaterial.onBeforeCompile = (shader) => {
   shader.uniforms.uClothSheen = clothSheenUniform;
+  shader.uniforms.uClothDamage = clothDamageUniform;
   shader.vertexShader = shader.vertexShader
-    .replace('#include <common>', '#include <common>\nattribute float aStrain;\nvarying float vStrain;')
-    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStrain = aStrain;');
+    .replace('#include <common>', '#include <common>\nattribute float aStrain;\nattribute float aDamage;\nvarying float vStrain;\nvarying float vDamage;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStrain = aStrain;\nvDamage = aDamage;');
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', '#include <common>\nvarying float vStrain;\nuniform float uClothSheen;')
+    .replace('#include <common>', '#include <common>\nvarying float vStrain;\nvarying float vDamage;\nuniform float uClothSheen;\nuniform float uClothDamage;')
     .replace(
       '#include <color_fragment>',
       `#include <color_fragment>
@@ -182,6 +184,13 @@ clothMaterial.onBeforeCompile = (shader) => {
         float strainN = clamp(vStrain / 0.30, 0.0, 1.0);
         diffuseColor.a *= 1.0 - strainN * 0.45 * uClothSheen;
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.3 + vec3(0.04), strainN * uClothSheen * 0.55);
+        // Garment damage: runs thin the fabric, saturated damage tears
+        // through (discard), with a darkened tear lip at the boundary.
+        float dmg = vDamage * uClothDamage;
+        if (dmg > 1.15) discard;
+        diffuseColor.a *= 1.0 - smoothstep(0.3, 1.0, dmg) * 0.85;
+        float lip = smoothstep(0.8, 1.0, dmg) * (1.0 - smoothstep(1.0, 1.15, dmg));
+        diffuseColor.rgb *= 1.0 - lip * 0.45;
       }`,
     )
     .replace(
@@ -190,7 +199,7 @@ clothMaterial.onBeforeCompile = (shader) => {
       roughnessFactor = mix(roughnessFactor, 0.22, clamp(vStrain / 0.25, 0.0, 1.0) * uClothSheen);`,
     );
 };
-clothMaterial.customProgramCacheKey = () => 'cloth-sheen-v1';
+clothMaterial.customProgramCacheKey = () => 'cloth-sheen-v2';
 
 const settings: Settings = {
   pose: {
@@ -228,6 +237,8 @@ const settings: Settings = {
   clothPreset: 'none',
   clothDenier: 40,
   clothSheen: 0.7,
+  clothDamage: true,
+  clothDamageStrength: 1,
   tightness: 0.9,
   friction: 0.75,
   skinSoftness: 0.7,
@@ -433,6 +444,7 @@ function syncDisplay(): void {
   hud.setPressureVisible(settings.showPressure || settings.pressureMapMode !== 'off');
   pressureMapView.setVisible(settings.pressureMapMode !== 'off');
   clothSheenUniform.value = settings.clothSheen;
+  clothDamageUniform.value = settings.clothDamage ? 1 : 0;
   jointControls.setVisible(settings.bodyMode === 'vrm' && settings.showJointHandles && !pathEditorOn);
 }
 
@@ -817,6 +829,7 @@ const panel = buildPanel(
               ropeDiameterMm: settings.ropeRadius * 2000,
             }
           : null,
+        garmentDamage: cloth && settings.clothDamage ? cloth.damageStats() : null,
       });
       const fill = (tpl: string, values: Record<string, number | string>): string =>
         Object.entries(values).reduce((s, [k, v]) => s.replace(`{${k}}`, String(v)), tpl);
@@ -832,6 +845,8 @@ const panel = buildPanel(
             return v.garment
               ? `${icon} ${fill(msg.report.pressureZoneGarment, { part: msg.parts[String(v.part)] ?? String(v.part), peak: v.peakKpa, skin: v.skinPeakKpa, garment: v.garment, pct: v.attenuationPct, skinDose: v.skinDoseKpaS })}`
               : `${icon} ${fill(msg.report.pressureZone, { part: msg.parts[String(v.part)] ?? String(v.part), peak: v.peakKpa, dose: v.doseKpaS })}`;
+          case 'garment-damage':
+            return `${icon} ${fill(msg.report.garmentDamage, { max: v.maxDamage, damaged: v.damagedPct, hole: v.holePct })}`;
           case 'knot-locked':
             return `${icon} ${fill(msg.report.knotLocked, { kind: msg.knots[String(v.kind)] ?? String(v.kind), latched: v.latched, locking: v.locking })}`;
           case 'knot-friction':
@@ -1247,11 +1262,18 @@ function frame(): void {
     }
     if (cloth) {
       cloth.step(stepDt);
+      if (settings.clothDamage) {
+        cloth.computeStrain();
+        cloth.accumulateStrainDamage(stepDt, settings.clothDamageStrength);
+      }
       if (entries.length > 0) {
         coupleRopesAndCloth(
           entries.map((e) => e.rope),
           cloth,
           2,
+          settings.clothDamage
+            ? { dt: stepDt, strength: settings.clothDamageStrength }
+            : undefined,
         );
       }
     }

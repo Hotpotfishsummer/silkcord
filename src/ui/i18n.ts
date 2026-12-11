@@ -44,6 +44,7 @@ export interface I18nMessages {
     pressureGarment: string;
     pressureZone: string;
     pressureZoneGarment: string;
+    garmentDamage: string;
     knotLocked: string;
     knotFriction: string;
     knotSlipping: string;
@@ -94,6 +95,9 @@ export interface I18nMessages {
     clothPreset: string;
     clothDenier: string;
     clothSheen: string;
+    clothDamage: string;
+    clothDamageStrength: string;
+    repairCloth: string;
     demoCorset: string;
     measureRom: string;
     validateReport: string;
@@ -229,6 +233,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       pressureGarment: '峰值压力 {peak} kPa → 皮肤 {skin} kPa（{garment} 衰减 {pct}%，{band}）',
       pressureZone: '历史压力峰值区 {part}：{peak} kPa（累积剂量 {dose} kPa·s）',
       pressureZoneGarment: '历史压力峰值区 {part}：{peak} → 皮肤 {skin} kPa（{garment} 衰减 {pct}%，皮肤剂量 {skinDose} kPa·s）',
+      garmentDamage: '服装损伤：最重 {max}，损伤区 {damaged}%（破洞 {hole}%）',
       knotLocked: '绳结 {kind}：已锁定（{latched}/{locking}）',
       knotFriction: '绳结 {kind}：仅摩擦保持，最大滑移 {slip} mm',
       knotSlipping: '绳结 {kind}：正在滑脱，最大滑移 {slip} mm',
@@ -285,6 +290,9 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       clothPreset: '布料服装',
       clothDenier: '丝袜丹尼尔 (D)',
       clothSheen: '应变光泽/变薄',
+      clothDamage: '绳索磨损/撕裂损伤',
+      clothDamageStrength: '损伤速率',
+      repairCloth: '修复服装（重置损伤）',
       demoCorset: '演示：束腰布带 + 绳索耦合',
       measureRom: '测量剩余活动范围',
       validateReport: '生成验证报告',
@@ -514,6 +522,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       pressureGarment: 'Peak pressure {peak} kPa → skin {skin} kPa ({garment} attenuates {pct}%, {band})',
       pressureZone: 'Historical peak zone {part}: {peak} kPa (dose {dose} kPa·s)',
       pressureZoneGarment: 'Historical peak zone {part}: {peak} → skin {skin} kPa ({garment} attenuates {pct}%, skin dose {skinDose} kPa·s)',
+      garmentDamage: 'Garment damage: worst {max}, damaged area {damaged}% (torn through {hole}%)',
       knotLocked: 'Knot {kind}: locked ({latched}/{locking})',
       knotFriction: 'Knot {kind}: friction-held only, max slip {slip} mm',
       knotSlipping: 'Knot {kind}: slipping, max slip {slip} mm',
@@ -570,6 +579,9 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       clothPreset: 'Garment',
       clothDenier: 'Stocking Denier (D)',
       clothSheen: 'Strain Sheen/Thinning',
+      clothDamage: 'Rope Wear / Tear Damage',
+      clothDamageStrength: 'Damage Rate',
+      repairCloth: 'Repair Garment (reset damage)',
       demoCorset: 'Demo: Cinched Corset + Rope',
       measureRom: 'Measure Remaining ROM',
       validateReport: 'Build Validation Report',

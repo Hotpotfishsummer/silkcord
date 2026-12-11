@@ -33,6 +33,9 @@ export interface Settings {
   clothDenier: number;
   /** Strain-sheen shader strength 0..1 (stretched fabric: glossier + thinner). */
   clothSheen: number;
+  /** Rope-driven garment damage accumulation + tear rendering. */
+  clothDamage: boolean;
+  clothDamageStrength: number;
   tightness: number;
   friction: number;
   skinSoftness: number;
@@ -322,6 +325,13 @@ export function buildPanel(
   const clothSheenCtrl = clothFolder
     .add(settings, 'clothSheen', 0, 1, 0.05)
     .onChange(callbacks.onDisplayChange);
+  const clothDamageCtrl = clothFolder
+    .add(settings, 'clothDamage')
+    .onChange(callbacks.onDisplayChange);
+  const clothDamageStrengthCtrl = clothFolder
+    .add(settings, 'clothDamageStrength', 0, 3, 0.1)
+    .onChange(callbacks.onDisplayChange);
+  const repairClothCtrl = clothFolder.add({ repairCloth: callbacks.onClothChange }, 'repairCloth');
   const demoCorsetCtrl = clothFolder.add({ demoCorset: callbacks.onDemoCorset }, 'demoCorset');
 
   const sim = gui.addFolder(MESSAGES[initialLang].folders.physics);
@@ -580,6 +590,9 @@ export function buildPanel(
     clothPresetCtrl,
     clothDenierCtrl,
     clothSheenCtrl,
+    clothDamageCtrl,
+    clothDamageStrengthCtrl,
+    repairClothCtrl,
     tightnessCtrl,
     frictionCtrl,
     softnessCtrl,
@@ -664,6 +677,9 @@ export function buildPanel(
     clothPresetCtrl.name(msg.labels.clothPreset);
     clothDenierCtrl.name(msg.labels.clothDenier);
     clothSheenCtrl.name(msg.labels.clothSheen);
+    clothDamageCtrl.name(msg.labels.clothDamage);
+    clothDamageStrengthCtrl.name(msg.labels.clothDamageStrength);
+    repairClothCtrl.name(msg.labels.repairCloth);
     demoCorsetCtrl.name(msg.labels.demoCorset);
 
     tightnessCtrl.name(msg.labels.tightness);

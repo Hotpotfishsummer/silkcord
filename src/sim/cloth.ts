@@ -113,6 +113,17 @@ export class Cloth {
   readonly uvs: Float32Array;
   /** Per-vertex mean structural strain (edge length / rest length − 1); see computeStrain(). */
   readonly strain: Float32Array;
+  /**
+   * Per-vertex accumulated garment damage (0 = intact, ~0.3 = visible
+   * runs/thinning, >=1 = torn through). Driven by rope contact in
+   * coupling.ts and by over-threshold strain; rendered by the cloth
+   * shader. Phase 1 of the hybrid tearing route: the field + rendering
+   * first, structural edge breaking later. Rates are readability-tuned
+   * relative indicators, not measured fabric lifetimes.
+   */
+  readonly damage: Float32Array;
+  /** Tear resistance divisor: stockings scale with denier, woven garments are tough. */
+  readonly damageResistance: number;
   private readonly strainCount: Int32Array;
   /** Per-vertex smoothed velocity (EMA of the velocity VECTOR) for the calm gate. */
   private readonly calmVel: Float32Array;
@@ -349,6 +360,9 @@ export class Cloth {
     this.uvs = new Float32Array(n * 2);
     this.strain = new Float32Array(n);
     this.strainCount = new Int32Array(n);
+    this.damage = new Float32Array(n);
+    this.damageResistance =
+      opts.preset === 'stockings' ? Math.pow((opts.denier ?? 80) / 40, 0.8) : 3;
     this.calmVel = new Float32Array(n * 3);
     this.clearance = new Float32Array(n);
     this.anchorRelease = new Uint8Array(n);
@@ -1655,6 +1669,35 @@ export class Cloth {
     for (let i = 0; i < n; i++) {
       if (this.strainCount[i] > 0) this.strain[i] /= this.strainCount[i];
     }
+  }
+
+  /**
+   * Strain-driven damage: local mean strain past the knit tear threshold
+   * accumulates damage (rope edges and joint creases concentrate strain
+   * well past the worn baseline). Call after computeStrain().
+   */
+  accumulateStrainDamage(dt: number, strength = 1): void {
+    const THRESHOLD = 0.35;
+    const RATE = 0.6;
+    const scale = (RATE * strength * dt) / this.damageResistance;
+    for (let i = 0; i < this.vertexCount; i++) {
+      const over = this.strain[i] - THRESHOLD;
+      if (over > 0) this.damage[i] = Math.min(2, this.damage[i] + over * scale);
+    }
+  }
+
+  damageStats(): { max: number; damagedPct: number; holePct: number } {
+    let max = 0;
+    let damaged = 0;
+    let holes = 0;
+    for (let i = 0; i < this.vertexCount; i++) {
+      const d = this.damage[i];
+      if (d > max) max = d;
+      if (d > 0.3) damaged++;
+      if (d >= 1) holes++;
+    }
+    const n = Math.max(1, this.vertexCount);
+    return { max, damagedPct: (damaged / n) * 100, holePct: (holes / n) * 100 };
   }
 
   /** Recomputes smooth vertex normals after physics + rope coupling. */

@@ -10,6 +10,7 @@ export function coupleRopesAndCloth(
   ropes: readonly Rope[],
   cloth: Cloth,
   iterations = 2,
+  damage?: { dt: number; strength: number },
 ): void {
   const cPos = cloth.pos;
   const cInvM = cloth.invMass;
@@ -64,6 +65,17 @@ export function coupleRopesAndCloth(
 
           const d = Math.sqrt(dSq);
           const corr = (minDist - d) / (d * wSum);
+          if (damage && iter === 0) {
+            // Rope-driven garment wear: contact depth (pressure proxy)
+            // accumulated over time, divided by fabric tear resistance.
+            // A cinched rope at ~2mm sustained depth visibly runs 40D
+            // stockings in tens of seconds; 20D roughly twice as fast.
+            cloth.damage[c] = Math.min(
+              2,
+              cloth.damage[c] +
+                ((minDist - d) * 3 * damage.strength * damage.dt) / cloth.damageResistance,
+            );
+          }
           cPos[c3] -= dx * corr * wc;
           cPos[c3 + 1] -= dy * corr * wc;
           cPos[c3 + 2] -= dz * corr * wc;

@@ -45,12 +45,15 @@ export interface ValidationInput {
    * so the raw peak stays in the finding values alongside.
    */
   garment?: { label: string; thicknessMm: number; ropeDiameterMm: number } | null;
+  /** Accumulated garment damage field stats, when damage tracking is on. */
+  garmentDamage?: { max: number; damagedPct: number; holePct: number } | null;
 }
 
 export type FindingCode =
   | 'no-ropes'
   | 'pressure'
   | 'pressure-zone'
+  | 'garment-damage'
   | 'knot-none'
   | 'knot-locked'
   | 'knot-friction'
@@ -135,6 +138,16 @@ export function buildValidationReport(input: ValidationInput): { findings: Findi
             attenuationPct: Math.round((1 - attenuation) * 100),
           }
         : {}),
+    });
+  }
+
+  if (input.garmentDamage && input.garmentDamage.max > 0.05) {
+    const gd = input.garmentDamage;
+    const severity: Severity = gd.holePct > 0 ? 'warn' : gd.damagedPct > 1 ? 'note' : 'ok';
+    push('garment-damage', severity, {
+      maxDamage: Math.round(gd.max * 100) / 100,
+      damagedPct: Math.round(gd.damagedPct * 10) / 10,
+      holePct: Math.round(gd.holePct * 10) / 10,
     });
   }
 
