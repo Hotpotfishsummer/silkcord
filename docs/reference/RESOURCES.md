@@ -124,6 +124,15 @@ silkcord 前几轮调研已验证的项目。每条注明「对我们有什么�
   学术依据；~1% 是将来用真绳观测校准参数时的精度目标。方法
   本身不移植。
 
+### 绳结模拟报道（80 Level）— https://80.lv/articles/exploring-rope-physics-knot-tying-simulation-in-3d
+- 工程师 J 在 UE5/Blender 做 Shibari sim 的绳结模拟：粗实心杆段
+  链 + 摩擦成结 + 隐藏约束锁滑。详见同目录
+  `rope-knot-sim-80lv/ANALYSIS.md`。
+- **对我们**：公开可见的最接近同类项目，架构与我们独立收敛
+  （杆段厚度↔2R pair 约束、隐藏锁↔stick latch）；印证模板+
+  闩锁路线。附带指针：Naughty Dog GDC 2021 绳索技术、ZOZO's
+  Contact Solver（无穿透接触）。
+
 ## 三、人体模型与动作（中期储备）
 
 ### MakeHuman / MPFB — http://www.makehumancommunity.org
