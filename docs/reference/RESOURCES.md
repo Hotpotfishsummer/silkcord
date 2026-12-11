@@ -133,6 +133,15 @@ silkcord 前几轮调研已验证的项目。每条注明「对我们有什么�
   闩锁路线。附带指针：Naughty Dog GDC 2021 绳索技术、ZOZO's
   Contact Solver（无穿透接触）。
 
+### Knot Jam — https://knotjam.com
+- 浏览器实时 3D 绳结物理（定向 Cosserat 杆 XPBD，Rust/WASM +
+  WebGPU 编织渲染 + 社区结库，闭源）。详见同目录
+  `knot-jam/ANALYSIS.md`。
+- **对我们**：接触变形渲染（压力→绳截面压扁）、摩擦热启动、
+  拖动自适应子步、应变视图、可分享链接。其涌现摩擦锁定靠
+  材料标架+WASM，与我们模板闩锁互为路线对照；SAB worker
+  并行受 GitHub Pages 无响应头所限，登记为托管约束。
+
 ## 三、人体模型与动作（中期储备）
 
 ### MakeHuman / MPFB — http://www.makehumancommunity.org
