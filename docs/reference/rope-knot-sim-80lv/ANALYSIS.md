@@ -38,8 +38,15 @@
 
 ## 待跟进
 
-- 原 Reddit 帖：他的具体约束实现与 Shibari sim 需求细节，
-  若后续公开代码/视频值得再看。
+- 代码仓库：2026-12-11 查无公开仓库。公开材料只有 Reddit 帖
+  （r/unrealengine5 / r/blender / r/shibari 同题帖「The insanity
+  of trying to teach a computer to tie rope」）、YouTube 视频
+  （D0k6evTvJDg）与 80 Level 报道；GitHub 上搜 shibari sim
+  无其项目（搜到的是我们自己的 knots.ts 与 behnamazimi/knots）。
+  若后续公开代码值得再看。
+- 同期新项目指针：Knot Jam（Rust/WASM + WebGPU 浏览器绳结
+  物理，2026-12-06，refetch.io 有构建记录）——与我们的路线
+  更接近（浏览器实时），值得单独研究。
 - ZOZO's Contact Solver：无穿透接触是其主打；我们的接触是
   投影式（允许瞬时穿透再修正），若将来做绳-绳碰撞（tangle
   空间哈希方案）时可对照其接触模型。
