@@ -41,7 +41,9 @@ export interface I18nMessages {
     overallNote: string;
     overallWarn: string;
     pressure: string;
+    pressureGarment: string;
     pressureZone: string;
+    pressureZoneGarment: string;
     knotLocked: string;
     knotFriction: string;
     knotSlipping: string;
@@ -224,7 +226,9 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       overallNote: '总体：有注意事项',
       overallWarn: '总体：有警告',
       pressure: '峰值压力 {peak} kPa（{band}）',
+      pressureGarment: '峰值压力 {peak} kPa → 皮肤 {skin} kPa（{garment} 衰减 {pct}%，{band}）',
       pressureZone: '历史压力峰值区 {part}：{peak} kPa（累积剂量 {dose} kPa·s）',
+      pressureZoneGarment: '历史压力峰值区 {part}：{peak} → 皮肤 {skin} kPa（{garment} 衰减 {pct}%，皮肤剂量 {skinDose} kPa·s）',
       knotLocked: '绳结 {kind}：已锁定（{latched}/{locking}）',
       knotFriction: '绳结 {kind}：仅摩擦保持，最大滑移 {slip} mm',
       knotSlipping: '绳结 {kind}：正在滑脱，最大滑移 {slip} mm',
@@ -505,7 +509,9 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       overallNote: 'Overall: Notes',
       overallWarn: 'Overall: Warnings',
       pressure: 'Peak pressure {peak} kPa ({band})',
+      pressureGarment: 'Peak pressure {peak} kPa → skin {skin} kPa ({garment} attenuates {pct}%, {band})',
       pressureZone: 'Historical peak zone {part}: {peak} kPa (dose {dose} kPa·s)',
+      pressureZoneGarment: 'Historical peak zone {part}: {peak} → skin {skin} kPa ({garment} attenuates {pct}%, skin dose {skinDose} kPa·s)',
       knotLocked: 'Knot {kind}: locked ({latched}/{locking})',
       knotFriction: 'Knot {kind}: friction-held only, max slip {slip} mm',
       knotSlipping: 'Knot {kind}: slipping, max slip {slip} mm',

@@ -1,4 +1,4 @@
-import { pressureBand, type PressureBandId } from './pressure';
+import { garmentAttenuation, pressureBand, type PressureBandId } from './pressure';
 
 /**
  * One-click validation report: turns the simulator's measured state
@@ -37,6 +37,14 @@ export interface ValidationInput {
   selfCollision: { a: string; b: string; depthMm: number } | null;
   /** Worst historical pressure zone from the PressureMap, when available. */
   pressureZone?: { part: string; peakPa: number; dosePaS: number } | null;
+  /**
+   * Garment worn under the ropes, when present. Reported pressures are
+   * rope-on-garment; severity bands judge the attenuated skin pressure
+   * (see garmentAttenuation). Assumes the rope lies over the garment —
+   * a rope on bare skin beside the garment would read lower than truth,
+   * so the raw peak stays in the finding values alongside.
+   */
+  garment?: { label: string; thicknessMm: number; ropeDiameterMm: number } | null;
 }
 
 export type FindingCode =
@@ -70,10 +78,25 @@ export function buildValidationReport(input: ValidationInput): { findings: Findi
     return { findings, overall: 'note' };
   }
 
+  const attenuation = input.garment
+    ? garmentAttenuation(input.garment.ropeDiameterMm / 1000, input.garment.thicknessMm / 1000)
+    : 1;
+
   for (const rope of input.ropes) {
-    const band: PressureBandId = pressureBand(rope.peakPressurePa);
+    const skinPa = rope.peakPressurePa * attenuation;
+    const band: PressureBandId = pressureBand(skinPa);
     const severity: Severity = band === 'light' || band === 'comfort' ? 'ok' : band === 'above-comfort' ? 'note' : 'warn';
-    push('pressure', severity, { peakKpa: Math.round(rope.peakPressurePa / 100) / 10, band });
+    push('pressure', severity, {
+      peakKpa: Math.round(rope.peakPressurePa / 100) / 10,
+      band,
+      ...(input.garment
+        ? {
+            garment: input.garment.label,
+            skinPeakKpa: Math.round(skinPa / 100) / 10,
+            attenuationPct: Math.round((1 - attenuation) * 100),
+          }
+        : {}),
+    });
 
     if (!rope.knot) {
       push('knot-none', 'note');
@@ -97,12 +120,21 @@ export function buildValidationReport(input: ValidationInput): { findings: Findi
   // session (peak + dose) per the PressureMap. Complements the
   // instantaneous pressure above, which reads ~0 on a static wrap.
   if (input.pressureZone && input.pressureZone.peakPa > 0) {
-    const band: PressureBandId = pressureBand(input.pressureZone.peakPa);
+    const skinPa = input.pressureZone.peakPa * attenuation;
+    const band: PressureBandId = pressureBand(skinPa);
     const severity: Severity = band === 'light' || band === 'comfort' ? 'ok' : band === 'above-comfort' ? 'note' : 'warn';
     push('pressure-zone', severity, {
       part: input.pressureZone.part,
       peakKpa: Math.round(input.pressureZone.peakPa / 100) / 10,
       doseKpaS: Math.round(input.pressureZone.dosePaS / 100) / 10,
+      ...(input.garment
+        ? {
+            garment: input.garment.label,
+            skinPeakKpa: Math.round(skinPa / 100) / 10,
+            skinDoseKpaS: Math.round((input.pressureZone.dosePaS * attenuation) / 100) / 10,
+            attenuationPct: Math.round((1 - attenuation) * 100),
+          }
+        : {}),
     });
   }
 

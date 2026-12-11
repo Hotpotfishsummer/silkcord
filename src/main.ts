@@ -807,6 +807,16 @@ const panel = buildPanel(
         ties: activeTies.map((t) => ({ id: t.id, violationMm: tieViolation(body.parts, t) * 1000 })),
         selfCollision: hits.length > 0 ? { a: hits[0].a, b: hits[0].b, depthMm: hits[0].depth * 1000 } : null,
         pressureZone: pressureMap.worst(),
+        garment: cloth
+          ? {
+              label:
+                settings.clothPreset === 'stockings'
+                  ? `${msg.clothPresets.stockings} ${settings.clothDenier}D`
+                  : (msg.clothPresets[settings.clothPreset] ?? settings.clothPreset),
+              thicknessMm: cloth.thickness * 1000,
+              ropeDiameterMm: settings.ropeRadius * 2000,
+            }
+          : null,
       });
       const fill = (tpl: string, values: Record<string, number | string>): string =>
         Object.entries(values).reduce((s, [k, v]) => s.replace(`{${k}}`, String(v)), tpl);
@@ -815,9 +825,13 @@ const panel = buildPanel(
         const v = f.values;
         switch (f.code) {
           case 'pressure':
-            return `${icon} ${fill(msg.report.pressure, { peak: v.peakKpa, band: msg.report.pressureBands[String(v.band)] ?? String(v.band) })}`;
+            return v.garment
+              ? `${icon} ${fill(msg.report.pressureGarment, { peak: v.peakKpa, skin: v.skinPeakKpa, garment: v.garment, pct: v.attenuationPct, band: msg.report.pressureBands[String(v.band)] ?? String(v.band) })}`
+              : `${icon} ${fill(msg.report.pressure, { peak: v.peakKpa, band: msg.report.pressureBands[String(v.band)] ?? String(v.band) })}`;
           case 'pressure-zone':
-            return `${icon} ${fill(msg.report.pressureZone, { part: msg.parts[String(v.part)] ?? String(v.part), peak: v.peakKpa, dose: v.doseKpaS })}`;
+            return v.garment
+              ? `${icon} ${fill(msg.report.pressureZoneGarment, { part: msg.parts[String(v.part)] ?? String(v.part), peak: v.peakKpa, skin: v.skinPeakKpa, garment: v.garment, pct: v.attenuationPct, skinDose: v.skinDoseKpaS })}`
+              : `${icon} ${fill(msg.report.pressureZone, { part: msg.parts[String(v.part)] ?? String(v.part), peak: v.peakKpa, dose: v.doseKpaS })}`;
           case 'knot-locked':
             return `${icon} ${fill(msg.report.knotLocked, { kind: msg.knots[String(v.kind)] ?? String(v.kind), latched: v.latched, locking: v.locking })}`;
           case 'knot-friction':

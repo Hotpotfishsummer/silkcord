@@ -18,6 +18,8 @@ import { detectSelfCollisions } from '../src/body/selfCollision';
 import { Rope } from '../src/sim/rope';
 import { partByName } from '../src/sim/ties';
 import { buildValidationReport } from '../src/sim/validate';
+import { garmentAttenuation } from '../src/sim/pressure';
+import { stockingFabric } from '../src/sim/cloth';
 
 const REST = {
   shoulderL: 0, shoulderR: 0, elbowL: 0, elbowR: 0, hipL: 0, hipR: 0, kneeL: 0, kneeR: 0, spine: 0,
@@ -133,11 +135,38 @@ function scenarioDrum() {
 }
 const c = scenarioDrum();
 
+// D) Garment attenuation: unit factors + report band judged on skin
+// pressure. 10mm rope: 40D stocking t=1.14mm -> 0.814; 120D t=2.02mm
+// -> 0.712; corset t=2.5mm -> 0.667. A 6.5kPa peak (discomfort/warn
+// bare) under 120D reads 4.6kPa skin (above-comfort/note).
+const att40 = garmentAttenuation(0.01, stockingFabric(40).thickness);
+const att120 = garmentAttenuation(0.01, stockingFabric(120).thickness);
+const attCorset = garmentAttenuation(0.01, 0.0025);
+console.log(`--- D attenuation: 40D=${att40.toFixed(3)} 120D=${att120.toFixed(3)} corset=${attCorset.toFixed(3)}`);
+const bare = buildValidationReport({
+  ropes: [{ peakPressurePa: 6500, maxDepthMm: 0, knot: null }],
+  ties: [], selfCollision: null,
+});
+const dressed = buildValidationReport({
+  ropes: [{ peakPressurePa: 6500, maxDepthMm: 0, knot: null }],
+  ties: [], selfCollision: null,
+  pressureZone: { part: 'thighL', peakPa: 6500, dosePaS: 20000 },
+  garment: { label: 'stockings 120D', thicknessMm: stockingFabric(120).thickness * 1000, ropeDiameterMm: 10 },
+});
+for (const f of dressed.findings) console.log(`    [${f.severity}] ${f.code} ${JSON.stringify(f.values)}`);
+
 const find = (r, code) => r.findings.find((f) => f.code === code);
 const ok =
   a.overall !== 'warn' &&
   find(a, 'knot-locked') !== undefined &&
   find(b, 'knot-none') !== undefined &&
-  find(c, 'pressure')?.severity === 'warn';
+  find(c, 'pressure')?.severity === 'warn' &&
+  Math.abs(att40 - 0.814) < 0.002 &&
+  Math.abs(att120 - 0.712) < 0.002 &&
+  Math.abs(attCorset - 0.667) < 0.002 &&
+  find(bare, 'pressure')?.severity === 'warn' &&
+  find(dressed, 'pressure')?.severity === 'note' &&
+  find(dressed, 'pressure')?.values.skinPeakKpa === 4.6 &&
+  find(dressed, 'pressure-zone')?.values.skinDoseKpaS === 14.2;
 console.log(ok ? 'validate checks passed' : 'validate checks FAILED');
 process.exit(ok ? 0 : 1);

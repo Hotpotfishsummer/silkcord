@@ -43,6 +43,26 @@ export function pressureBand(pa: number): PressureBandId {
   return 'high';
 }
 
+/**
+ * Garment pressure attenuation: a rope pressing on fabric spreads its
+ * load through the garment thickness before reaching skin. First-order
+ * load-spread model — the contact patch widens by t*tan(spread) on each
+ * side (spread ~45 deg through soft fabric), so skin pressure scales by
+ * w / (w + 2*t*tan(spread)) with w the rope contact width (~diameter).
+ * Engineering estimate for comparing configurations, not a measurement:
+ * real attenuation also depends on fabric stiffness, weave, and how
+ * much the garment itself is tensioned. Returns a factor in (0, 1].
+ */
+export function garmentAttenuation(
+  ropeDiameterM: number,
+  garmentThicknessM: number,
+  spreadDeg = 45,
+): number {
+  if (garmentThicknessM <= 0 || ropeDiameterM <= 0) return 1;
+  const widen = 2 * garmentThicknessM * Math.tan((spreadDeg * Math.PI) / 180);
+  return ropeDiameterM / (ropeDiameterM + widen);
+}
+
 /** Laplace law for a rope pressed on a cylinder: P = T / (R * w). Cross-check route for the lambda-based pressure. */
 export function laplacePressure(tensionN: number, radiusM: number, widthM: number): number {
   return tensionN / (radiusM * widthM);
