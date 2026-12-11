@@ -105,6 +105,22 @@ const lagStats = bench('lag6 slew 120Hz', 480, (s) => {
   const t0 = performance.now(); cloth.step(1 / 120); return performance.now() - t0;
 });
 
+// Governor tiers: cost must scale down with substeps (sync slew, 60Hz)
+const tierStats = {};
+for (const tier of [0, 1, 2, 3]) {
+  freshGarment();
+  cloth.setQuality(tier);
+  tierStats[tier] = bench(`governor quality tier=${tier}`, 240, (s) => {
+    const ph = (s % 120) / 120; const u = ph < 0.5 ? ph * 2 : 2 - ph * 2;
+    body.setPose({ ...ZERO, kneeL: 1.9 * u, kneeR: 1.9 * u, hipL: -0.8 * u, hipR: -0.8 * u });
+    body.update();
+    subdiv.skinToWorld(posedPos, posedNorm);
+    tissue.setRestSurface(posedPos, posedNorm);
+    tissue.step(1 / 60);
+    const t0 = performance.now(); cloth.step(1 / 60); return performance.now() - t0;
+  });
+}
+
 let failures = 0;
 function check(name, ok, detail) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name} — ${detail}`);
@@ -114,5 +130,7 @@ check('lagged-slew BVH queries/step bounded', lagStats.queriesPerStep <= 2600,
   `${lagStats.queriesPerStep.toFixed(0)} queries/step (pre-optimization 4731)`);
 check('lagged-slew cloth ms/step bounded', lagStats.msPerStep <= 30,
   `${lagStats.msPerStep.toFixed(2)} ms/step headless (pre-optimization ~47.8)`);
+check('governor tier 3 costs <=60% of tier 0', tierStats[3].msPerStep <= 0.6 * tierStats[0].msPerStep,
+  `tier0 ${tierStats[0].msPerStep.toFixed(2)} -> tier3 ${tierStats[3].msPerStep.toFixed(2)} ms/step`);
 console.log(failures === 0 ? '\ncloth-perf checks passed' : `\n${failures} cloth-perf check(s) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

@@ -763,6 +763,22 @@ export class Cloth {
     this.recomputeNormals();
   }
 
+  /** Runtime quality tiers (frame-budget governor). Substeps alone barely
+   *  move step cost — BVH contact queries dominate (~2,100/step, mostly the
+   *  substep-0 full refresh) — so tiers also rotate the contact refresh:
+   *  verts not refreshed this step solve against their carried cached plane
+   *  (with the deep-penetration live re-query as safety net). */
+  private qualityTier = 0;
+
+  setQuality(tier: number): void {
+    this.qualityTier = Math.max(0, Math.min(3, Math.round(tier)));
+    this.options.substeps = [8, 6, 5, 4][this.qualityTier];
+  }
+
+  get substeps(): number {
+    return this.options.substeps;
+  }
+
   step(dt = 1 / 60): void {
     this.stepCount++;
     const { substeps, iterations, gravity, stretchCompliance, bendCompliance, friction, damping, thickness } =
@@ -1089,9 +1105,11 @@ export class Cloth {
         // plane can read "outside" while the vertex sits ~10mm
         // inside the opposing wall (the deep-bend penetration
         // residual). ~40 vertices, so the extra queries are cheap.
+        const refreshDiv = [1, 2, 3, 4][this.qualityTier];
         const liveQuery =
-          refreshBvh ||
-          (sub === Math.floor(substeps / 2) && ((i + this.stepCount) & 1) === 0) ||
+          (refreshBvh && (i + this.stepCount) % refreshDiv === 0) ||
+          (sub === Math.floor(substeps / 2) &&
+            (i + this.stepCount) % (refreshDiv * 2) === 0) ||
           (this.foldRelease[i] > 0.03 &&
             this.foldPair[i] >= 0 &&
             this.foldActivation[this.foldPair[i]] > 0.3);
@@ -1488,7 +1506,7 @@ export class Cloth {
       // posterior triangles every step was ~2ms/step for no visible
       // difference vs every-other-step per triangle.
       for (let k = 0; k < this.triFacet.length; k++) {
-        if (((k + this.stepCount) & 1) !== 0) continue;
+        if ((k + this.stepCount) % [2, 2, 4, 4][this.qualityTier] !== 0) continue;
         const t = this.triFacet[k] * 3;
         const ia = this.indices[t];
         const ib = this.indices[t + 1];

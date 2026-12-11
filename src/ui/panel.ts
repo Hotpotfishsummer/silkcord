@@ -10,7 +10,7 @@ import { clonePath, spanOpts, validatePath, type PathNode, type RopePath, type S
 import type { PathEditorSelection } from './pathEditor';
 
 export type BodyMode = 'vrm_soft' | 'vrm' | 'procedural';
-export type TargetFpsMode = '60' | '120';
+export type RenderCapMode = 'off' | '60' | '120';
 
 export interface Settings {
   pose: Record<string, number>;
@@ -54,7 +54,7 @@ export interface Settings {
   torsoThigh: number;
   gpuCompute: boolean;
   gpuStatus: string;
-  targetFps: TargetFpsMode;
+  renderCap: RenderCapMode;
   fpsReadout: string;
   perfReadout: string;
   diagRecord: boolean;
@@ -152,7 +152,7 @@ const KNOTS: (KnotKind | 'none')[] = ['none', 'lark', 'hitch', 'hitch2'];
 const BODY_MODES: BodyMode[] = ['vrm_soft', 'vrm', 'procedural'];
 const TISSUE_TOOLS: TissueToolMode[] = ['drag', 'poke', 'off'];
 const TISSUE_VIEWS: TissueVisualMode[] = ['clay', 'softness', 'crease'];
-const TARGET_FPS_MODES: TargetFpsMode[] = ['60', '120'];
+const RENDER_CAP_MODES: RenderCapMode[] = ['off', '60', '120'];
 
 function setOptionLabels(ctrl: Controller, keys: string[], labels: Record<string, string>): void {
   const opts: Record<string, string> = {};
@@ -176,9 +176,8 @@ export function buildPanel(
   const gpuComputeCtrl = softTissueFolder
     .add(settings, 'gpuCompute')
     .onChange(callbacks.onTissueParamChange);
-  const targetFpsCtrl = softTissueFolder
-    .add(settings, 'targetFps', TARGET_FPS_MODES)
-    .onChange(callbacks.onTissueParamChange);
+  const renderCapCtrl = softTissueFolder
+    .add(settings, 'renderCap', RENDER_CAP_MODES);
   const gpuStatusCtrl = softTissueFolder.add(settings, 'gpuStatus').disable();
   const fpsReadoutCtrl = softTissueFolder.add(settings, 'fpsReadout').disable();
   const perfReadoutCtrl = softTissueFolder.add(settings, 'perfReadout').disable();
@@ -589,7 +588,7 @@ export function buildPanel(
     pressureMapCtrl,
     bodyModeCtrl,
     gpuComputeCtrl,
-    targetFpsCtrl,
+    renderCapCtrl,
     gpuStatusCtrl,
     fpsReadoutCtrl,
     perfReadoutCtrl,
@@ -624,7 +623,7 @@ export function buildPanel(
 
     bodyModeCtrl.name(msg.labels.bodyMode);
     gpuComputeCtrl.name(msg.labels.gpuCompute);
-    targetFpsCtrl.name(msg.labels.targetFps);
+    renderCapCtrl.name(msg.labels.renderCap);
     gpuStatusCtrl.name(msg.labels.gpuStatus);
     fpsReadoutCtrl.name(msg.labels.fpsReadout);
     perfReadoutCtrl.name(msg.labels.perfReadout);
@@ -720,7 +719,7 @@ export function buildPanel(
     setOptionLabels(bodyModeCtrl, BODY_MODES, msg.bodyModes);
     setOptionLabels(tissueToolCtrl, TISSUE_TOOLS, msg.tissueTools);
     setOptionLabels(tissueViewCtrl, TISSUE_VIEWS, msg.tissueViews);
-    setOptionLabels(targetFpsCtrl, TARGET_FPS_MODES, msg.targetFpsModes);
+    setOptionLabels(renderCapCtrl, RENDER_CAP_MODES, msg.renderCapModes);
 
     for (const p of poseCtrls) p.ctrl.name(msg.poseKeys[p.key] ?? p.key);
 

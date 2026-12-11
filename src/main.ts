@@ -251,7 +251,7 @@ const settings: Settings = {
   gpuStatus: vrmGpuAccel
     ? `WebGPU Compute · ${vrmGpuAccel.adapterName}`
     : `${gpuCaps.webgl2 ? 'WebGL2' : 'WebGL'} GPU Shader · ${gpuCaps.webglRenderer}`,
-  targetFps: vrmGpuAccel ? '120' : '60',
+  renderCap: 'off',
   fpsReadout: '-- fps',
   perfReadout: '--',
   diagRecord: false,
@@ -910,7 +910,7 @@ const panel = buildPanel(
           bundle: bundle ? bundle.split('/').pop() : null,
           settings: {
             bodyMode: settings.bodyMode,
-            targetFps: settings.targetFps,
+            renderCap: settings.renderCap,
             gpuCompute: settings.gpuCompute,
             clothPreset: settings.clothPreset,
             clothDenier: settings.clothDenier,
@@ -1039,13 +1039,21 @@ let fpsWindowStart = performance.now();
 // rope+cloth / views+render. Auto-degrade 120->60 once if the machine
 // clearly cannot sustain the 120 Hz target (3 steps/frame spiral).
 const perfAcc = { pose: 0, tissue: 0, clothRope: 0, render: 0 };
-let autoDroppedTarget = false;
 let lastFrameMs = 16;
+// Cloth quality governor: sim rate is fixed at 60 Hz; when the cloth+rope
+// step cost overruns the frame budget (limb motion spikes contact work),
+// trade cloth substeps for cost instead of letting fps collapse. Tiers
+// descend fast, ascend slowly (hysteresis), 1 s cooldown between changes.
+const CLOTH_SUBSTEP_TIERS = [8, 6, 5, 4];
+let clothTier = 0;
+let clothTierChangedAt = 0;
+let clothCalmWindows = 0;
+let lastRenderAt = 0;
 // Diagnostic recorder (panel toggle -> JSON download on stop) + the
 // per-window counters it samples: GPU dispatch vs readback delivery
 // (lag), sim steps per frame, long tasks.
-let gpuDispatchedWin = 0;
-let gpuDeliveredWin = 0;
+let gpuDispatchedTotal = 0;
+let gpuDeliveredTotal = 0;
 let stepsWin = 0;
 let longTaskCountWin = 0;
 let longTaskMaxWin = 0;
@@ -1076,10 +1084,10 @@ function stepActiveSoftTissue(
   accel: SoftTissueGpuAccelerator | null,
   stepDt: number,
 ): void {
-  sim.config.substeps = settings.targetFps === '120' ? 2 : 3;
+  sim.config.substeps = 3;
   if (settings.gpuCompute && accel && accel.isHealthy) {
     gpuStepCounter++;
-    gpuDispatchedWin++;
+    gpuDispatchedTotal++;
     accel.dispatchStep(
       stepDt,
       sim.config,
@@ -1088,7 +1096,7 @@ function stepActiveSoftTissue(
     );
     if (accel.consumeLatest(sim.renderMesh.positions, sim.compression, sim.bulge, sim.creep)) {
       gpuStaleSteps = 0;
-      gpuDeliveredWin++;
+      gpuDeliveredTotal++;
       // BVH refit cadence: cloth contact resolves against this BVH, and
       // a stale surface during limb motion is what broke the stockings
       // in GPU mode (pose moves every step, collider lagged up to 6).
@@ -1111,13 +1119,10 @@ function stepActiveSoftTissue(
       // driver failure). The tissue would sit frozen at its rest shape —
       // no sag, no jiggle, no rope indentation — with no error surfaced.
       // Fall back to the CPU solver, which continues from the last
-      // delivered positions, and say so on the status line. The CPU solver
-      // cannot sustain the 120 Hz target (two step calls per frame), so
-      // drop back to 60 Hz where it runs at its designed rate.
+      // delivered positions, and say so on the status line.
       gpuFallbackReason = 'GPU readback stalled';
       diag.event('gpu-fallback', { reason: gpuFallbackReason });
       settings.gpuCompute = false;
-      settings.targetFps = '60';
       settings.gpuStatus = `CPU Fallback (${gpuFallbackReason})`;
       gpuStaleSteps = 0;
       panel.updateDisplay();
@@ -1127,7 +1132,6 @@ function stepActiveSoftTissue(
       gpuFallbackReason = accel.errorReason || 'WebGPU error';
       diag.event('gpu-fallback', { reason: gpuFallbackReason });
       settings.gpuCompute = false;
-      settings.targetFps = '60';
       settings.gpuStatus = `CPU Fallback (${gpuFallbackReason})`;
       panel.updateDisplay();
     } else if (
@@ -1149,12 +1153,12 @@ function stepActiveSoftTissue(
 
 function frame(): void {
   const frameT0 = performance.now();
-  const stepDt = settings.targetFps === '120' ? 1 / 120 : FIXED_DT;
+  const stepDt = FIXED_DT;
   // Spiral guard: when a frame overruns badly (cloth cost spike), running
   // the full catch-up step count blocks the main thread, which starves
   // GPU readback callbacks and makes the collider staler still. Cap
   // steps by last frame's cost — brief slow-motion beats a death spiral.
-  const baseMaxSteps = settings.targetFps === '120' ? 3 : 4;
+  const baseMaxSteps = 4;
   const maxSubFrames =
     lastFrameMs > 40 ? 1 : lastFrameMs > 25 ? Math.min(2, baseMaxSteps) : baseMaxSteps;
   accumulator += Math.min(clock.getDelta(), 0.05);
@@ -1248,12 +1252,22 @@ function frame(): void {
   perfAcc.clothRope += clothRopeMs;
   perfAcc.pose += Math.max(0, stepsEnd - frameT0 - tissueMs - clothRopeMs);
 
-  fpsFrames++;
   const now = performance.now();
+  // Render cap is decoupled from the fixed 60 Hz sim: skipping a render
+  // never skips physics (the accumulator above already ran).
+  const capInterval =
+    settings.renderCap === '60' ? 1000 / 60 : settings.renderCap === '120' ? 1000 / 120 : 0;
+  const doRender = capInterval === 0 || now - lastRenderAt >= capInterval - 1;
+  if (doRender) {
+    lastRenderAt = now;
+    fpsFrames++;
+  }
   if (now - fpsWindowStart >= 500) {
     const fps = Math.round((fpsFrames * 1000) / (now - fpsWindowStart));
     const inv = 1 / Math.max(1, fpsFrames);
-    settings.fpsReadout = `${fps} fps (${settings.targetFps} Hz target)`;
+    settings.fpsReadout =
+      `${fps} fps · 物理60Hz` +
+      (cloth ? ` · 布料子步${CLOTH_SUBSTEP_TIERS[clothTier]}` : '');
     settings.perfReadout =
       `姿态${(perfAcc.pose * inv).toFixed(1)} 组织${(perfAcc.tissue * inv).toFixed(1)} ` +
       `布绳${(perfAcc.clothRope * inv).toFixed(1)} 渲染${(perfAcc.render * inv).toFixed(1)} ms`;
@@ -1265,7 +1279,8 @@ function frame(): void {
       const mem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
       diag.sample({
         fps,
-        targetFps: settings.targetFps,
+        renderCap: settings.renderCap,
+        clothSubsteps: cloth ? CLOTH_SUBSTEP_TIERS[clothTier] : null,
         stepsPerFrame: Math.round((stepsWin * inv) * 100) / 100,
         poseMs: Math.round(perfAcc.pose * inv * 10) / 10,
         tissueMs: Math.round(perfAcc.tissue * inv * 10) / 10,
@@ -1274,8 +1289,8 @@ function frame(): void {
         bodyMode: settings.bodyMode,
         gpuCompute: settings.gpuCompute,
         gpuStatus: settings.gpuStatus,
-        gpuDispatched: gpuDispatchedWin,
-        gpuDelivered: gpuDeliveredWin,
+        gpuDispatched: gpuDispatchedTotal,
+        gpuDelivered: gpuDeliveredTotal,
         gpuStaleSteps,
         clothPreset: settings.clothPreset,
         clothDenier: settings.clothDenier,
@@ -1287,86 +1302,102 @@ function frame(): void {
         pose: poseNz,
       });
     }
-    gpuDispatchedWin = gpuDeliveredWin = stepsWin = 0;
+    const clothPerStepWin = stepsWin > 0 ? perfAcc.clothRope / stepsWin : 0;
+    const stepsWinSnapshot = stepsWin;
+    stepsWin = 0;
     longTaskCountWin = 0;
     longTaskMaxWin = 0;
     perfAcc.pose = perfAcc.tissue = perfAcc.clothRope = perfAcc.render = 0;
-    // 120 Hz target on a machine that cannot sustain it spirals: up to
-    // 3 steps/frame, each step's cost paid 3x per rendered frame. Drop
-    // to the 60 Hz design point once; a manual re-select is respected.
-    if (!autoDroppedTarget && settings.targetFps === '120' && fps < 45 && now > 4000) {
-      autoDroppedTarget = true;
-      settings.targetFps = '60';
-      diag.event('auto-degrade-60hz', { fps });
-      panel.updateDisplay();
+    // Governor: average cloth+rope cost per sim step this window.
+    if (cloth && stepsWinSnapshot > 0 && now - clothTierChangedAt > 1000) {
+      const clothPerStep = clothPerStepWin;
+      if (clothPerStep > 11 && clothTier < CLOTH_SUBSTEP_TIERS.length - 1) {
+        clothTier++;
+        cloth.setQuality(clothTier);
+        clothTierChangedAt = now;
+        clothCalmWindows = 0;
+        diag.event('cloth-quality', { tier: clothTier, substeps: CLOTH_SUBSTEP_TIERS[clothTier], clothPerStep });
+      } else if (clothPerStep < 6 && clothTier > 0) {
+        if (++clothCalmWindows >= 3) {
+          clothTier--;
+          cloth.setQuality(clothTier);
+          clothTierChangedAt = now;
+          clothCalmWindows = 0;
+          diag.event('cloth-quality', { tier: clothTier, substeps: CLOTH_SUBSTEP_TIERS[clothTier], clothPerStep });
+        }
+      } else {
+        clothCalmWindows = 0;
+      }
     }
     panel.updateGpuStatusDisplay();
     fpsFrames = 0;
     fpsWindowStart = now;
   }
 
-  if (settings.bodyMode === 'procedural') {
-    procSoftTissueView.update();
-  } else if (settings.bodyMode === 'vrm_soft') {
-    vrmSoftTissueView.update();
-  } else {
-    bodyView.applyIndentation(entries.map((e) => e.rope));
-    bodyView.update();
-  }
-
-  // Residual self-collision readout: the solver projects the pose every step,
-  // but anything it could not clear is still surfaced in the HUD every few frames.
-  if (++frameCount % 6 === 0) {
-    const hits = detectSelfCollisions(body.parts);
-    // Below ~4mm the capsule approximation itself is the noise source (the
-    // round torso capsule overestimates the elliptical ribcage), so only
-    // surface penetrations a viewer could actually see.
-    const worst = hits.filter((h) => h.depth > 0.004)[0];
-    hud.setCollisionWarning(worst ? { a: worst.a, b: worst.b, depthMm: worst.depth * 1000 } : null);
-    hud.setKnotStatus(entries.map((e) => e.rope.knotReport()).find((r) => r) ?? null);
-    // Robust pressure peak per rope, decayed over time: lambda pressure
-    // is a per-step correction rate, so the report samples a window
-    // (top-3 particle mean per sample, max-decayed) instead of one step.
-    for (const e of entries) {
-      const sorted = Array.from(e.rope.contactPressures()).sort((x, y) => y - x);
-      const top = sorted.slice(0, Math.min(3, sorted.length));
-      const robust = top.length > 0 ? top.reduce((s, v) => s + v, 0) / top.length : 0;
-      e.peakEma = e.peakEma === undefined ? robust : Math.max(e.peakEma * 0.9, robust);
+  if (doRender) {
+    if (settings.bodyMode === 'procedural') {
+      procSoftTissueView.update();
+    } else if (settings.bodyMode === 'vrm_soft') {
+      vrmSoftTissueView.update();
+    } else {
+      bodyView.applyIndentation(entries.map((e) => e.rope));
+      bodyView.update();
     }
-    // Historical pressure map: splat this sample window (6 frames = 0.1s)
-    // into the per-part accumulation grids (peak + pressure×time dose).
-    // Per-particle lambda pressure spikes far above the sustained level,
-    // so samples are clipped to 2x the rope's robust peak (the top-3 EMA
-    // computed just above): zone location and dose ratios stay meaningful
-    // without one-step spikes dominating the historical peak.
-    for (const e of entries) {
-      if (e.editing) continue;
-      const cap = Math.max(500, 2 * (e.peakEma ?? 0));
-      for (const s of e.rope.pressureSamples()) {
-        pressureMap.record(s.part, s.t, s.theta, Math.min(s.pressurePa, cap), 0.1);
+
+    // Residual self-collision readout: the solver projects the pose every step,
+    // but anything it could not clear is still surfaced in the HUD every few frames.
+    if (++frameCount % 6 === 0) {
+      const hits = detectSelfCollisions(body.parts);
+      // Below ~4mm the capsule approximation itself is the noise source (the
+      // round torso capsule overestimates the elliptical ribcage), so only
+      // surface penetrations a viewer could actually see.
+      const worst = hits.filter((h) => h.depth > 0.004)[0];
+      hud.setCollisionWarning(worst ? { a: worst.a, b: worst.b, depthMm: worst.depth * 1000 } : null);
+      hud.setKnotStatus(entries.map((e) => e.rope.knotReport()).find((r) => r) ?? null);
+      // Robust pressure peak per rope, decayed over time: lambda pressure
+      // is a per-step correction rate, so the report samples a window
+      // (top-3 particle mean per sample, max-decayed) instead of one step.
+      for (const e of entries) {
+        const sorted = Array.from(e.rope.contactPressures()).sort((x, y) => y - x);
+        const top = sorted.slice(0, Math.min(3, sorted.length));
+        const robust = top.length > 0 ? top.reduce((s, v) => s + v, 0) / top.length : 0;
+        e.peakEma = e.peakEma === undefined ? robust : Math.max(e.peakEma * 0.9, robust);
+      }
+      // Historical pressure map: splat this sample window (6 frames = 0.1s)
+      // into the per-part accumulation grids (peak + pressure×time dose).
+      // Per-particle lambda pressure spikes far above the sustained level,
+      // so samples are clipped to 2x the rope's robust peak (the top-3 EMA
+      // computed just above): zone location and dose ratios stay meaningful
+      // without one-step spikes dominating the historical peak.
+      for (const e of entries) {
+        if (e.editing) continue;
+        const cap = Math.max(500, 2 * (e.peakEma ?? 0));
+        for (const s of e.rope.pressureSamples()) {
+          pressureMap.record(s.part, s.t, s.theta, Math.min(s.pressurePa, cap), 0.1);
+        }
+      }
+      if (settings.pressureMapMode !== 'off') {
+        pressureMapView.update(pressureMap, settings.pressureMapMode);
       }
     }
-    if (settings.pressureMapMode !== 'off') {
-      pressureMapView.update(pressureMap, settings.pressureMapMode);
+    clothView?.update();
+    for (const { rope, tube } of entries) {
+      if (settings.showPressure) {
+        // Pressure ramp tops out at 9.8 kPa (top of the discomfort band).
+        tube.update(rope.positions(), rope.edgePressures(), 9800);
+      } else if (settings.showTension) {
+        tube.update(rope.positions(), rope.edgeTensions());
+      } else {
+        tube.update(rope.positions(), null);
+      }
     }
+    controls.update();
+    jointControls.update();
+    pathEditor.update();
+    pressureMapView.updateMatrices();
+    renderer.render(scene, camera);
+    perfAcc.render += performance.now() - stepsEnd;
   }
-  clothView?.update();
-  for (const { rope, tube } of entries) {
-    if (settings.showPressure) {
-      // Pressure ramp tops out at 9.8 kPa (top of the discomfort band).
-      tube.update(rope.positions(), rope.edgePressures(), 9800);
-    } else if (settings.showTension) {
-      tube.update(rope.positions(), rope.edgeTensions());
-    } else {
-      tube.update(rope.positions(), null);
-    }
-  }
-  controls.update();
-  jointControls.update();
-  pathEditor.update();
-  pressureMapView.updateMatrices();
-  renderer.render(scene, camera);
-  perfAcc.render += performance.now() - stepsEnd;
   lastFrameMs = performance.now() - frameT0;
 
   requestAnimationFrame(frame);

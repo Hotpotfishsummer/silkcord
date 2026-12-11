@@ -115,7 +115,7 @@ export interface I18nMessages {
     resetTissue: string;
     gpuCompute: string;
     gpuStatus: string;
-    targetFps: string;
+    renderCap: string;
     fpsReadout: string;
     perfReadout: string;
     diagRecord: string;
@@ -179,7 +179,7 @@ export interface I18nMessages {
   bodyModes: Record<string, string>;
   tissueTools: Record<string, string>;
   tissueViews: Record<string, string>;
-  targetFpsModes: Record<string, string>;
+  renderCapModes: Record<string, string>;
   poseKeys: Record<string, string>;
   jointHandles: Record<string, string>;
 }
@@ -304,7 +304,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       resetTissue: '重置软组织与残痕',
       gpuCompute: '启用 GPU 加速（WebGPU 计算）',
       gpuStatus: '当前 GPU 后端',
-      targetFps: '目标帧率 / 物理频率',
+      renderCap: '渲染帧率上限（物理固定 60Hz）',
       fpsReadout: '实时帧率',
       perfReadout: '帧耗时分解',
       diagRecord: '诊断日志记录',
@@ -418,9 +418,10 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       softness: '皮下软度/厚度热图',
       crease: '压痕(红) / 溢出隆起(青)',
     },
-    targetFpsModes: {
-      '60': '60 FPS（标准省电）',
-      '120': '120 FPS（高刷丝滑）',
+    renderCapModes: {
+      off: '不限（跟随显示器）',
+      '60': '60 FPS（省电）',
+      '120': '120 FPS',
     },
     poseKeys: {
       shoulderL: '左肩外展',
@@ -584,7 +585,7 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       resetTissue: 'Reset Tissue & Creases',
       gpuCompute: 'GPU Compute (WebGPU)',
       gpuStatus: 'Active GPU Backend',
-      targetFps: 'Target Frame Rate',
+      renderCap: 'Render FPS Cap (physics fixed 60Hz)',
       fpsReadout: 'Live FPS',
       perfReadout: 'Frame breakdown',
       diagRecord: 'Diagnostic log',
@@ -698,9 +699,10 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       softness: 'Subcutaneous Softness Map',
       crease: 'Compression (Red) / Bulge (Cyan)',
     },
-    targetFpsModes: {
-      '60': '60 FPS (Standard)',
-      '120': '120 FPS (High Refresh)',
+    renderCapModes: {
+      off: 'Unlimited (display rate)',
+      '60': '60 FPS (power saving)',
+      '120': '120 FPS',
     },
     poseKeys: {
       shoulderL: 'L Shoulder Abduct',
