@@ -1040,6 +1040,7 @@ let fpsWindowStart = performance.now();
 // clearly cannot sustain the 120 Hz target (3 steps/frame spiral).
 const perfAcc = { pose: 0, tissue: 0, clothRope: 0, render: 0 };
 let autoDroppedTarget = false;
+let lastFrameMs = 16;
 // Diagnostic recorder (panel toggle -> JSON download on stop) + the
 // per-window counters it samples: GPU dispatch vs readback delivery
 // (lag), sim steps per frame, long tasks.
@@ -1149,7 +1150,13 @@ function stepActiveSoftTissue(
 function frame(): void {
   const frameT0 = performance.now();
   const stepDt = settings.targetFps === '120' ? 1 / 120 : FIXED_DT;
-  const maxSubFrames = settings.targetFps === '120' ? 3 : 4;
+  // Spiral guard: when a frame overruns badly (cloth cost spike), running
+  // the full catch-up step count blocks the main thread, which starves
+  // GPU readback callbacks and makes the collider staler still. Cap
+  // steps by last frame's cost — brief slow-motion beats a death spiral.
+  const baseMaxSteps = settings.targetFps === '120' ? 3 : 4;
+  const maxSubFrames =
+    lastFrameMs > 40 ? 1 : lastFrameMs > 25 ? Math.min(2, baseMaxSteps) : baseMaxSteps;
   accumulator += Math.min(clock.getDelta(), 0.05);
 
   let steps = 0;
@@ -1360,6 +1367,7 @@ function frame(): void {
   pressureMapView.updateMatrices();
   renderer.render(scene, camera);
   perfAcc.render += performance.now() - stepsEnd;
+  lastFrameMs = performance.now() - frameT0;
 
   requestAnimationFrame(frame);
 }

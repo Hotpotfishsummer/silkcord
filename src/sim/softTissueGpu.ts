@@ -279,8 +279,16 @@ export class SoftTissueGpuAccelerator {
   private readonly metricsBuf: GpuBufferLike;
   private readonly ropeContactBuf: GpuBufferLike;
   private readonly nbrDataBuf: GpuBufferLike;
-  private readonly readPosBuf: GpuBufferLike;
-  private readonly readMetricsBuf: GpuBufferLike;
+  // Readback ring: 3 slots so a new copy can start while earlier maps
+  // are still in flight. With a single slot, delivery rate = 1/mapAsync
+  // round-trip; measured on the user's Arc A770 that collapsed to ~7/s
+  // under main-thread load, starving cloth contact of a fresh collider.
+  private readonly readSlots: {
+    posBuf: GpuBufferLike;
+    metBuf: GpuBufferLike;
+    busy: boolean;
+    seq: number;
+  }[];
 
   private readonly uniformData = new ArrayBuffer(144);
   private readonly uniformU32 = new Uint32Array(this.uniformData);
@@ -289,7 +297,8 @@ export class SoftTissueGpuAccelerator {
   private readonly posInitPacked: Float32Array;
   private readonly ropePacked = new Float32Array(MAX_GPU_ROPE_CONTACTS * 4);
 
-  private readbackPending = false;
+  private readSeq = 0;
+  private latestSeq = 0;
   private destroyed = false;
   private failed = false;
   private failReason = '';
@@ -353,8 +362,12 @@ export class SoftTissueGpuAccelerator {
       size: Math.max(4, nbrPacked.byteLength),
       usage: USAGE_STORAGE | USAGE_COPY_DST,
     });
-    this.readPosBuf = device.createBuffer({ size: vec4Bytes, usage: USAGE_MAP_READ | USAGE_COPY_DST });
-    this.readMetricsBuf = device.createBuffer({ size: vec4Bytes, usage: USAGE_MAP_READ | USAGE_COPY_DST });
+    this.readSlots = [0, 1, 2].map(() => ({
+      posBuf: device.createBuffer({ size: vec4Bytes, usage: USAGE_MAP_READ | USAGE_COPY_DST }),
+      metBuf: device.createBuffer({ size: vec4Bytes, usage: USAGE_MAP_READ | USAGE_COPY_DST }),
+      busy: false,
+      seq: 0,
+    }));
 
     device.queue.writeBuffer(this.restDataBuf, 0, this.restDataPacked);
     device.queue.writeBuffer(this.posBuf, 0, this.posInitPacked);
@@ -641,36 +654,42 @@ export class SoftTissueGpuAccelerator {
     p2.dispatchWorkgroups(wg);
     p2.end();
 
-    const shouldRead = !this.readbackPending;
+    const slot = this.readSlots.find((sl) => !sl.busy);
     const vec4Bytes = this.vertCount * 4 * 4;
-    if (shouldRead) {
-      enc.copyBufferToBuffer(this.posBuf, 0, this.readPosBuf, 0, vec4Bytes);
-      enc.copyBufferToBuffer(this.metricsBuf, 0, this.readMetricsBuf, 0, vec4Bytes);
+    if (slot) {
+      slot.busy = true;
+      slot.seq = ++this.readSeq;
+      enc.copyBufferToBuffer(this.posBuf, 0, slot.posBuf, 0, vec4Bytes);
+      enc.copyBufferToBuffer(this.metricsBuf, 0, slot.metBuf, 0, vec4Bytes);
     }
 
     this.device.queue.submit([enc.finish()]);
 
-    if (shouldRead) {
-      this.readbackPending = true;
-      Promise.all([this.readPosBuf.mapAsync(MAP_READ), this.readMetricsBuf.mapAsync(MAP_READ)])
+    if (slot) {
+      Promise.all([slot.posBuf.mapAsync(MAP_READ), slot.metBuf.mapAsync(MAP_READ)])
         .then(() => {
           if (this.destroyed) return;
-          const posView = new Float32Array(this.readPosBuf.getMappedRange());
-          const metView = new Float32Array(this.readMetricsBuf.getMappedRange());
-          if (!this.latestPosVec4) this.latestPosVec4 = new Float32Array(posView.length);
-          if (!this.latestMetricsVec4) this.latestMetricsVec4 = new Float32Array(metView.length);
-          this.latestPosVec4.set(posView);
-          this.latestMetricsVec4.set(metView);
-          this.readPosBuf.unmap();
-          this.readMetricsBuf.unmap();
-          this.hasFreshData = true;
-          this.readbackPending = false;
+          // Publish only if newer than what we already have: with the
+          // ring, an older slot can resolve after a newer one.
+          if (slot.seq > this.latestSeq) {
+            const posView = new Float32Array(slot.posBuf.getMappedRange());
+            const metView = new Float32Array(slot.metBuf.getMappedRange());
+            if (!this.latestPosVec4) this.latestPosVec4 = new Float32Array(posView.length);
+            if (!this.latestMetricsVec4) this.latestMetricsVec4 = new Float32Array(metView.length);
+            this.latestPosVec4.set(posView);
+            this.latestMetricsVec4.set(metView);
+            this.latestSeq = slot.seq;
+            this.hasFreshData = true;
+          }
+          slot.posBuf.unmap();
+          slot.metBuf.unmap();
+          slot.busy = false;
         })
         .catch((err) => {
           this.failed = true;
           this.failReason = err instanceof Error ? err.message : String(err);
           console.error('[SoftTissueGpuAccelerator] Readback failed, falling back to CPU:', this.failReason);
-          this.readbackPending = false;
+          slot.busy = false;
         });
     }
   }
@@ -721,8 +740,10 @@ export class SoftTissueGpuAccelerator {
     this.metricsBuf.destroy();
     this.ropeContactBuf.destroy();
     this.nbrDataBuf.destroy();
-    this.readPosBuf.destroy();
-    this.readMetricsBuf.destroy();
+    for (const slot of this.readSlots) {
+      slot.posBuf.destroy();
+      slot.metBuf.destroy();
+    }
     this.device.destroy();
   }
 }

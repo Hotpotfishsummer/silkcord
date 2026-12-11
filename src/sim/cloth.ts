@@ -85,6 +85,12 @@ const DEFAULT_CLOTH = {
   stretchCompliance: 1e-5,
   bendCompliance: 2e-2,
   friction: 0.65,
+  // Substeps/iterations stay 8x3: reducing either measurably breaks
+  // coverage/recovery gates (medial 474/326 -> up to 3420px at 4-6
+  // substeps; calmPose/stockings-vrm fail at 2 iterations). The
+  // 2026-12-10 perf work instead cut BVH query cadence/count
+  // (4731 -> ~2300 queries/step in slew) and solver-loop overhead;
+  // see tools/cloth-perf.ts.
   substeps: 8,
   iterations: 3,
   damping: 0.9,
@@ -147,6 +153,8 @@ export class Cloth {
 
   private readonly anchorPart: Int32Array;
   private readonly anchorLocal: Float32Array;
+  /** Anchor home targets in world space, recomputed once per step. */
+  private readonly anchorTarget: Float32Array;
   private readonly anchorParts: BodyPart[] = [];
   private readonly bindCompliance: number;
   private readonly bindDeadzone: number;
@@ -156,6 +164,8 @@ export class Cloth {
   private readonly calmSpeed: number;
   private readonly bindEnabled: boolean;
   private calmReady = false;
+  /** Monotonic step counter driving rotating contact refresh. */
+  private stepCount = 0;
   /** Anchor-part matrices at the previous step (kinematic carry). */
   private prevPartMatrices = new Float32Array(0);
   private readonly kinematicCarry: boolean;
@@ -321,6 +331,7 @@ export class Cloth {
     this.vertexCount = n;
     this.anchorPart = new Int32Array(n).fill(-1);
     this.anchorLocal = new Float32Array(n * 3);
+    this.anchorTarget = new Float32Array(n * 3);
     this.calmLocal = new Float32Array(n * 3);
     this.calmBlend = opts.calmBlend ?? 0.06;
     this.calmSpeed = opts.calmSpeed ?? 0.02;
@@ -753,6 +764,7 @@ export class Cloth {
   }
 
   step(dt = 1 / 60): void {
+    this.stepCount++;
     const { substeps, iterations, gravity, stretchCompliance, bendCompliance, friction, damping, thickness } =
       this.options;
     // Own the collider frame: with an externally-owned collider (the app's
@@ -809,6 +821,26 @@ export class Cloth {
               arr[idx + 1] = e[1] * x + e[5] * y + e[9] * z;
               arr[idx + 2] = e[2] * x + e[6] * y + e[10] * z;
             }
+            // Carry the cached contact plane with the limb too:
+            // without this the plane stays at last step's world
+            // position while cloth moved with the part, and
+            // planeDist reads wrong by the limb's displacement —
+            // the rotating contact refresh (half the verts per
+            // step) depends on planes staying limb-locked.
+            if (this.cActive[i]) {
+              const px = this.cPx[i];
+              const py = this.cPy[i];
+              const pz = this.cPz[i];
+              this.cPx[i] = e[0] * px + e[4] * py + e[8] * pz + e[12];
+              this.cPy[i] = e[1] * px + e[5] * py + e[9] * pz + e[13];
+              this.cPz[i] = e[2] * px + e[6] * py + e[10] * pz + e[14];
+              const nx = this.cNx[i];
+              const ny = this.cNy[i];
+              const nz = this.cNz[i];
+              this.cNx[i] = e[0] * nx + e[4] * ny + e[8] * nz;
+              this.cNy[i] = e[1] * nx + e[5] * ny + e[9] * nz;
+              this.cNz[i] = e[2] * nx + e[6] * ny + e[10] * nz;
+            }
           }
         }
         this.prevPartMatrices.set(cur.elements, pi * 16);
@@ -825,6 +857,32 @@ export class Cloth {
       this.foldActivation[f] = Math.min(Math.max((angle - 0.6) / 1.0, 0), 1);
     }
     const n = this.vertexCount;
+    // Anchor targets are constant across substeps (part matrices and
+    // fold activation only change per step): transform homes to world
+    // once here instead of 8x in the anchor pass.
+    if (this.bindEnabled) {
+      for (let i = 0; i < n; i++) {
+        const pi = this.anchorPart[i];
+        if (pi < 0) continue;
+        const idx = i * 3;
+        const m = this.anchorParts[pi].matrix.elements;
+        let lx = this.anchorLocal[idx];
+        const ly = this.anchorLocal[idx + 1];
+        let lz = this.anchorLocal[idx + 2];
+        if (this.foldWeight[i] > 0.02 && this.foldPair[i] >= 0) {
+          const lift = FOLD_LIFT_MAX * this.foldWeight[i] * this.foldActivation[this.foldPair[i]];
+          const radial = Math.sqrt(lx * lx + lz * lz);
+          if (lift > 0 && radial > 1e-6) {
+            const f = (radial + lift) / radial;
+            lx *= f;
+            lz *= f;
+          }
+        }
+        this.anchorTarget[idx] = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
+        this.anchorTarget[idx + 1] = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
+        this.anchorTarget[idx + 2] = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
+      }
+    }
     const dtSub = dt / substeps;
     const dtSubSq = dtSub * dtSub;
     const alphaStretch = stretchCompliance / dtSubSq;
@@ -849,18 +907,76 @@ export class Cloth {
       this.lambdaStretch.fill(0);
       this.lambdaBend.fill(0);
 
-      // 2. Stretch & bend iterations
+      // 2. Stretch & bend iterations (solveDist inlined: this is the
+      // hottest loop in the solver — ~5k constraints x iterations x
+      // substeps per step — so it runs on hoisted locals, no calls).
       const eCount = this.edgeA.length;
       const bCount = this.bendA.length;
+      const pos = this.pos;
+      const invMass = this.invMass;
       for (let iter = 0; iter < iterations; iter++) {
         const fwd = ((sub + iter) & 1) === 0;
         for (let k = 0; k < eCount; k++) {
           const e = fwd ? k : eCount - 1 - k;
-          this.solveDist(this.edgeA[e], this.edgeB[e], this.edgeRest[e], alphaStretch, this.lambdaStretch, e);
+          const i0 = this.edgeA[e];
+          const i1 = this.edgeB[e];
+          const w0 = invMass[i0];
+          const w1 = invMass[i1];
+          const wSum = w0 + w1;
+          if (wSum === 0) continue;
+          const a = i0 * 3;
+          const b = i1 * 3;
+          const dx = pos[b] - pos[a];
+          const dy = pos[b + 1] - pos[a + 1];
+          const dz = pos[b + 2] - pos[a + 2];
+          const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (len < 1e-9) continue;
+          const c = len - this.edgeRest[e];
+          const dLambda =
+            (-c - alphaStretch * this.lambdaStretch[e]) / (wSum + alphaStretch);
+          this.lambdaStretch[e] += dLambda;
+          const scale = dLambda / len;
+          if (w0 > 0) {
+            pos[a] -= dx * scale * w0;
+            pos[a + 1] -= dy * scale * w0;
+            pos[a + 2] -= dz * scale * w0;
+          }
+          if (w1 > 0) {
+            pos[b] += dx * scale * w1;
+            pos[b + 1] += dy * scale * w1;
+            pos[b + 2] += dz * scale * w1;
+          }
         }
         for (let k = 0; k < bCount; k++) {
           const e = fwd ? k : bCount - 1 - k;
-          this.solveDist(this.bendA[e], this.bendB[e], this.bendRest[e], alphaBend, this.lambdaBend, e);
+          const i0 = this.bendA[e];
+          const i1 = this.bendB[e];
+          const w0 = invMass[i0];
+          const w1 = invMass[i1];
+          const wSum = w0 + w1;
+          if (wSum === 0) continue;
+          const a = i0 * 3;
+          const b = i1 * 3;
+          const dx = pos[b] - pos[a];
+          const dy = pos[b + 1] - pos[a + 1];
+          const dz = pos[b + 2] - pos[a + 2];
+          const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (len < 1e-9) continue;
+          const c = len - this.bendRest[e];
+          const dLambda =
+            (-c - alphaBend * this.lambdaBend[e]) / (wSum + alphaBend);
+          this.lambdaBend[e] += dLambda;
+          const scale = dLambda / len;
+          if (w0 > 0) {
+            pos[a] -= dx * scale * w0;
+            pos[a + 1] -= dy * scale * w0;
+            pos[a + 2] -= dz * scale * w0;
+          }
+          if (w1 > 0) {
+            pos[b] += dx * scale * w1;
+            pos[b + 1] += dy * scale * w1;
+            pos[b + 2] += dz * scale * w1;
+          }
         }
       }
 
@@ -880,12 +996,11 @@ export class Cloth {
           const b = this.edgeB[e];
           const a3 = a * 3;
           const b3 = b * 3;
-          const len = Math.hypot(
-            this.pos[b3] - this.pos[a3],
-            this.pos[b3 + 1] - this.pos[a3 + 1],
-            this.pos[b3 + 2] - this.pos[a3 + 2],
-          );
-          if (len > this.edgeRest[e] * 1.8) {
+          const ddx = this.pos[b3] - this.pos[a3];
+          const ddy = this.pos[b3 + 1] - this.pos[a3 + 1];
+          const ddz = this.pos[b3 + 2] - this.pos[a3 + 2];
+          const lim = this.edgeRest[e] * 1.8;
+          if (ddx * ddx + ddy * ddy + ddz * ddz > lim * lim) {
             this.anchorRelease[a] = 1;
             this.anchorRelease[b] = 1;
           }
@@ -919,34 +1034,20 @@ export class Cloth {
           ) {
             continue;
           }
-          const pi = this.anchorPart[i];
-          if (pi < 0) continue;
+          if (this.anchorPart[i] < 0) continue;
           const w = this.invMass[i];
           if (w === 0) continue;
           const idx = i * 3;
-          const m = this.anchorParts[pi].matrix.elements;
-          let lx = this.anchorLocal[idx];
-          const ly = this.anchorLocal[idx + 1];
-          let lz = this.anchorLocal[idx + 2];
-          // Fold lift, anchor side: at deep flexion the fold band's
-          // home ring expands radially so the tether pulls the cloth
-          // OUT to the lifted silhouette instead of fighting it.
-          if (this.foldWeight[i] > 0.02 && this.foldPair[i] >= 0) {
-            const lift = FOLD_LIFT_MAX * this.foldWeight[i] * this.foldActivation[this.foldPair[i]];
-            const radial = Math.hypot(lx, lz);
-            if (lift > 0 && radial > 1e-6) {
-              const f = (radial + lift) / radial;
-              lx *= f;
-              lz *= f;
-            }
-          }
-          const tx = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
-          const ty = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
-          const tz = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
+          // Target precomputed once per step (incl. fold-lift home
+          // ring expansion, so the tether pulls cloth OUT to the
+          // lifted silhouette instead of fighting it).
+          const tx = this.anchorTarget[idx];
+          const ty = this.anchorTarget[idx + 1];
+          const tz = this.anchorTarget[idx + 2];
           const dx = this.pos[idx] - tx;
           const dy = this.pos[idx + 1] - ty;
           const dz = this.pos[idx + 2] - tz;
-          const dist = Math.hypot(dx, dy, dz);
+          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
           if (dist > this.bindDeadzone) {
             const k = (w / (w + alphaBind)) * ((dist - this.bindDeadzone) / dist);
             this.pos[idx] -= dx * k;
@@ -957,8 +1058,15 @@ export class Cloth {
       }
 
 
-      // 3. Body contact projection (BVH refresh twice per frame, cached plane otherwise)
-      const refreshBvh = sub === 0 || sub === Math.floor(substeps / 2);
+      // 3. Body contact projection (BVH refresh once per step, cached
+      // plane otherwise; deep-penetration requery below catches the
+      // cached plane breaking down mid-step. Refreshing twice per
+      // step cost ~950 extra BVH queries/step for no measured gain.)
+      const refreshBvh = sub === 0;
+      // Interior/fold passes (3b/3c) run on a reduced cadence: their
+      // corrections are velocity-neutral shape repair, and applying
+      // them 8x/step mostly re-queries the same stretched edges.
+      const interiorPass = sub === 0 || sub === substeps - 1;
       for (let i = 0; i < n; i++) {
         const w = this.invMass[i];
         if (w === 0) continue;
@@ -983,6 +1091,7 @@ export class Cloth {
         // residual). ~40 vertices, so the extra queries are cheap.
         const liveQuery =
           refreshBvh ||
+          (sub === Math.floor(substeps / 2) && ((i + this.stepCount) & 1) === 0) ||
           (this.foldRelease[i] > 0.03 &&
             this.foldPair[i] >= 0 &&
             this.foldActivation[this.foldPair[i]] > 0.3);
@@ -1066,7 +1175,7 @@ export class Cloth {
         const tx = rx - rn * nx;
         const ty = ry - rn * ny;
         const tz = rz - rn * nz;
-        const tLen = Math.hypot(tx, ty, tz);
+        const tLen = Math.sqrt(tx * tx + ty * ty + tz * tz);
         // Coulomb budget: mu * this substep's normal correction, plus a
         // small preload term standing in for the garment's tension
         // squeeze. Without the preload a vertex resting exactly on the
@@ -1124,7 +1233,7 @@ export class Cloth {
       // out along the bulge's profile, not just at its centre.
       // Unstretched edges keep vertex-only contact, so the extra
       // queries stay proportional to the spanning actually happening.
-      for (let e = 0; e < eCount; e++) {
+      for (let e = 0; interiorPass && e < eCount; e++) {
         const a = this.edgeA[e];
         const b = this.edgeB[e];
         const rest = this.edgeRest[e];
@@ -1133,14 +1242,14 @@ export class Cloth {
         const ex = this.pos[b3] - this.pos[a3];
         const ey = this.pos[b3 + 1] - this.pos[a3 + 1];
         const ez = this.pos[b3 + 2] - this.pos[a3 + 2];
-        const len = Math.hypot(ex, ey, ez);
+        const len = Math.sqrt(ex * ex + ey * ey + ez * ez);
         if (len < rest * 1.25 || len < 0.03) continue;
         const probe = thickness + (this.clearance[a] + this.clearance[b]) / 2;
         for (const t of [0.25, 0.5, 0.75]) {
           const mx = this.pos[a3] + ex * t;
           const my = this.pos[a3 + 1] + ey * t;
           const mz = this.pos[a3 + 2] + ez * t;
-          if (!this.collider.query(mx, my, mz, probe, 0.05, this.hit)) continue;
+          if (!this.collider.query(mx, my, mz, probe, 0, this.hit)) continue;
           // Deep-cut gate: only a chord spanning a joint bulge sinks
           // centimetres into the body; shallow grazes (a fold's inner
           // layer, a draped patch's slanted boundary) are the vertex
@@ -1188,7 +1297,7 @@ export class Cloth {
       {
         const idxArr = this.indices;
         const triCount = idxArr.length / 3;
-        for (let t = 0; t < triCount; t++) {
+        for (let t = 0; interiorPass && t < triCount; t++) {
           const ia = idxArr[t * 3];
           const ib = idxArr[t * 3 + 1];
           const ic = idxArr[t * 3 + 2];
@@ -1199,16 +1308,16 @@ export class Cloth {
           const abx = this.pos[b3] - this.pos[a3];
           const aby = this.pos[b3 + 1] - this.pos[a3 + 1];
           const abz = this.pos[b3 + 2] - this.pos[a3 + 2];
-          curMax = Math.hypot(abx, aby, abz);
+          curMax = Math.sqrt(abx * abx + aby * aby + abz * abz);
           const bcx = this.pos[c3] - this.pos[b3];
           const bcy = this.pos[c3 + 1] - this.pos[b3 + 1];
           const bcz = this.pos[c3 + 2] - this.pos[b3 + 2];
-          const lbc = Math.hypot(bcx, bcy, bcz);
+          const lbc = Math.sqrt(bcx * bcx + bcy * bcy + bcz * bcz);
           if (lbc > curMax) curMax = lbc;
           const cax = this.pos[a3] - this.pos[c3];
           const cay = this.pos[a3 + 1] - this.pos[c3 + 1];
           const caz = this.pos[a3 + 2] - this.pos[c3 + 2];
-          const lca = Math.hypot(cax, cay, caz);
+          const lca = Math.sqrt(cax * cax + cay * cay + caz * caz);
           if (lca > curMax) curMax = lca;
           if (curMax < this.triRestMax[t] * 1.25 || curMax < 0.03) continue;
           const mx = (this.pos[a3] + this.pos[b3] + this.pos[c3]) / 3;
@@ -1216,7 +1325,7 @@ export class Cloth {
           const mz = (this.pos[a3 + 2] + this.pos[b3 + 2] + this.pos[c3 + 2]) / 3;
           const probe =
             thickness + (this.clearance[ia] + this.clearance[ib] + this.clearance[ic]) / 3;
-          if (!this.collider.query(mx, my, mz, probe, 0.05, this.hit)) continue;
+          if (!this.collider.query(mx, my, mz, probe, 0, this.hit)) continue;
           if (this.hit.distance >= -0.003) continue; // deep-cut gate, as in 3b
           // Exact centroid correction: moving every vertex by the full
           // push moves the centroid by the full push (push/3 each would
@@ -1268,16 +1377,38 @@ export class Cloth {
           const bonus = FOLD_LIFT * wgt * act;
           if (bonus < 0.0005) continue;
           const idx = i * 3;
-          const probe = thickness + this.clearance[i] + bonus;
-          if (!this.collider.query(this.pos[idx], this.pos[idx + 1], this.pos[idx + 2], probe, 0.02, this.hit)) continue;
-          if (this.hit.distance >= 0) continue;
-          const push = -this.hit.distance;
-          this.pos[idx] += this.hit.nx * push;
-          this.pos[idx + 1] += this.hit.ny * push;
-          this.pos[idx + 2] += this.hit.nz * push;
-          this.prevPos[idx] += this.hit.nx * push;
-          this.prevPos[idx + 1] += this.hit.ny * push;
-          this.prevPos[idx + 2] += this.hit.nz * push;
+          // Reuse the vertex-contact cached plane when available:
+          // planeDist is the signed distance to the normal shell, so
+          // distance to the lifted shell is planeDist - bonus. This
+          // pass was ~1,400 BVH queries/step at flexion (173 weighted
+          // verts x 8 substeps) re-asking what vertex contact already
+          // measured this step.
+          let nx: number, ny: number, nz: number, push: number;
+          if (this.cActive[i]) {
+            nx = this.cNx[i];
+            ny = this.cNy[i];
+            nz = this.cNz[i];
+            const planeDist =
+              (this.pos[idx] - this.cPx[i]) * nx +
+              (this.pos[idx + 1] - this.cPy[i]) * ny +
+              (this.pos[idx + 2] - this.cPz[i]) * nz;
+            push = bonus - planeDist;
+            if (push <= 0) continue;
+          } else {
+            const probe = thickness + this.clearance[i] + bonus;
+            if (!this.collider.query(this.pos[idx], this.pos[idx + 1], this.pos[idx + 2], probe, 0, this.hit)) continue;
+            if (this.hit.distance >= 0) continue;
+            nx = this.hit.nx;
+            ny = this.hit.ny;
+            nz = this.hit.nz;
+            push = -this.hit.distance;
+          }
+          this.pos[idx] += nx * push;
+          this.pos[idx + 1] += ny * push;
+          this.pos[idx + 2] += nz * push;
+          this.prevPos[idx] += nx * push;
+          this.prevPos[idx + 1] += ny * push;
+          this.prevPos[idx + 2] += nz * push;
         }
       }
 
@@ -1293,26 +1424,35 @@ export class Cloth {
           if (this.foldRelease[i] <= 0.03 || this.invMass[i] === 0) continue;
           if (this.foldPair[i] < 0 || this.foldActivation[this.foldPair[i]] <= 0.3) continue;
           const idx = i * 3;
+          // Live query required here (do NOT use the cached plane):
+          // the vertex may have been pushed into the OPPOSING fold
+          // wall by 3b/3c/3d, and the cached plane belongs to the
+          // first wall — planeDist reads healthy while the vertex
+          // sits ~18mm inside the other wall (measured when this
+          // pass briefly used the cache).
           if (
             !this.collider.query(
               this.pos[idx],
               this.pos[idx + 1],
               this.pos[idx + 2],
               thickness + this.clearance[i],
-              0.008,
+              0,
               this.hit,
             )
           ) {
             continue;
           }
           if (this.hit.distance >= 0) continue;
+          const nx = this.hit.nx;
+          const ny = this.hit.ny;
+          const nz = this.hit.nz;
           const push = -this.hit.distance;
-          this.pos[idx] += this.hit.nx * push;
-          this.pos[idx + 1] += this.hit.ny * push;
-          this.pos[idx + 2] += this.hit.nz * push;
-          this.prevPos[idx] += this.hit.nx * push;
-          this.prevPos[idx + 1] += this.hit.ny * push;
-          this.prevPos[idx + 2] += this.hit.nz * push;
+          this.pos[idx] += nx * push;
+          this.pos[idx + 1] += ny * push;
+          this.pos[idx + 2] += nz * push;
+          this.prevPos[idx] += nx * push;
+          this.prevPos[idx + 1] += ny * push;
+          this.prevPos[idx + 2] += nz * push;
         }
       }
 
@@ -1343,7 +1483,12 @@ export class Cloth {
     // rear coverage there is already ~10px and the medial
     // silhouette is pass 3d's domain.
     if (this.triFacet.length > 0) {
+      // Rotating half per step: centroid lift is a slow shape repair
+      // whose result the anchor/calm homes adopt; querying all ~320
+      // posterior triangles every step was ~2ms/step for no visible
+      // difference vs every-other-step per triangle.
       for (let k = 0; k < this.triFacet.length; k++) {
+        if (((k + this.stepCount) & 1) !== 0) continue;
         const t = this.triFacet[k] * 3;
         const ia = this.indices[t];
         const ib = this.indices[t + 1];
@@ -1359,7 +1504,7 @@ export class Cloth {
         // floating measured 3.9% vs 0.8% gate). Coverage only needs
         // the interior at/above the skin.
         const probe = 0.0005;
-        if (!this.collider.query(mx, my, mz, probe, 0.02, this.hit)) continue;
+        if (!this.collider.query(mx, my, mz, probe, 0, this.hit)) continue;
         if (this.hit.distance >= -0.0002) continue;
         const push = -this.hit.distance * (1 - act);
         for (const vIdx of [ia, ib, ic]) {
@@ -1398,7 +1543,11 @@ export class Cloth {
         this.calmVel[idx] += (this.vel[idx] - this.calmVel[idx]) * 0.12;
         this.calmVel[idx + 1] += (this.vel[idx + 1] - this.calmVel[idx + 1]) * 0.12;
         this.calmVel[idx + 2] += (this.vel[idx + 2] - this.calmVel[idx + 2]) * 0.12;
-        const sp = Math.hypot(this.calmVel[idx], this.calmVel[idx + 1], this.calmVel[idx + 2]);
+        const sp = Math.sqrt(
+          this.calmVel[idx] * this.calmVel[idx] +
+            this.calmVel[idx + 1] * this.calmVel[idx + 1] +
+            this.calmVel[idx + 2] * this.calmVel[idx + 2],
+        );
         const gate = 1 - sp / gateSpan;
         if (gate <= 0) continue;
         // Same popliteal release as the anchor pass: the calm home
@@ -1417,7 +1566,7 @@ export class Cloth {
         let lz = this.calmLocal[idx + 2];
         if (this.foldWeight[i] > 0.02 && this.foldPair[i] >= 0) {
           const lift = FOLD_LIFT_MAX * this.foldWeight[i] * this.foldActivation[this.foldPair[i]];
-          const radial = Math.hypot(lx, lz);
+          const radial = Math.sqrt(lx * lx + lz * lz);
           if (lift > 0 && radial > 1e-6) {
             const f = (radial + lift) / radial;
             lx *= f;
@@ -1521,38 +1670,4 @@ export class Cloth {
     }
   }
 
-  private solveDist(
-    i0: number,
-    i1: number,
-    rest: number,
-    alphaTilde: number,
-    lambdas: Float32Array,
-    lambdaIdx: number,
-  ): void {
-    const w0 = this.invMass[i0];
-    const w1 = this.invMass[i1];
-    const wSum = w0 + w1;
-    if (wSum === 0) return;
-    const a = i0 * 3;
-    const b = i1 * 3;
-    const dx = this.pos[b] - this.pos[a];
-    const dy = this.pos[b + 1] - this.pos[a + 1];
-    const dz = this.pos[b + 2] - this.pos[a + 2];
-    const len = Math.hypot(dx, dy, dz);
-    if (len < 1e-9) return;
-    const c = len - rest;
-    const dLambda = (-c - alphaTilde * lambdas[lambdaIdx]) / (wSum + alphaTilde);
-    lambdas[lambdaIdx] += dLambda;
-    const scale = dLambda / len;
-    if (w0 > 0) {
-      this.pos[a] -= dx * scale * w0;
-      this.pos[a + 1] -= dy * scale * w0;
-      this.pos[a + 2] -= dz * scale * w0;
-    }
-    if (w1 > 0) {
-      this.pos[b] += dx * scale * w1;
-      this.pos[b + 1] += dy * scale * w1;
-      this.pos[b + 2] += dz * scale * w1;
-    }
-  }
 }
