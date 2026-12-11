@@ -24,11 +24,20 @@ import { radiusAt, type BodyPart } from '../body/types';
  *  - 'hitch2': two such hitches in sequence — the classic double-column
  *    finish; sum phi ~ 2pi across its locking pairs, so the latch release
  *    threshold is far higher and it should hold where 'lark' slips.
+ *  - 'square' / 'granny': scheme-A controlled comparison (2026-12-11) —
+ *    the same two half-hitch loops, differing ONLY in the second loop's
+ *    chirality: square reverses it (right-over-left, then left-over-
+ *    right), granny repeats it. Particle count and sum phi are identical,
+ *    so the capstan latch pricing cannot distinguish them by construction;
+ *    any dynamic difference must come from pair geometry/friction
+ *    direction, and the topology classification is reported separately.
+ *    These are square/granny-STYLE single-tail finishes, not true bends
+ *    (a real square knot joins two free ends).
  * Templates are approximations of the real topology (a particle chain
  * has no material frame, so twist-dependent detail is out of scope).
  */
 
-export type KnotKind = 'lark' | 'hitch' | 'hitch2';
+export type KnotKind = 'lark' | 'hitch' | 'hitch2' | 'square' | 'granny';
 
 export interface KnotPair {
   /** Particle indices in the generated path. */
@@ -38,6 +47,8 @@ export interface KnotPair {
   phi: number;
   /** Part of the locking region: latch release is priced with e^(mu * sum phi_locking). */
   locking: boolean;
+  /** Chirality of the half-knot loop this crossing belongs to (+1 / -1). */
+  sign: 1 | -1;
 }
 
 export interface KnotMeta {
@@ -48,6 +59,19 @@ export interface KnotMeta {
   coreEnd: number;
   /** Sum of phi over locking pairs (capstan exponent for latch release). */
   lockingPhi: number;
+  /** Per-half-knot chirality signs, in tying order (double-half finishes). */
+  halfChirality: (1 | -1)[];
+}
+
+/**
+ * Static topology classification for double-half finishes: opposite
+ * chirality = square (reef), same chirality = granny. This is a
+ * topological fact about the authored template, independent of whether
+ * the dynamics distinguish the two under load.
+ */
+export function classifyDoubleHalf(meta: KnotMeta): 'square' | 'granny' | null {
+  if (meta.halfChirality.length !== 2) return null;
+  return meta.halfChirality[0] === meta.halfChirality[1] ? 'granny' : 'square';
 }
 
 interface Site {
@@ -59,6 +83,7 @@ interface Site {
   otherIsBase: boolean;
   phi: number;
   locking: boolean;
+  sign: 1 | -1;
 }
 
 const cyl = (r: number, y: number, theta: number): THREE.Vector3 =>
@@ -89,6 +114,7 @@ export function appendKnot(
 
   const core: THREE.Vector3[] = [];
   const sites: Site[] = [];
+  const halfChirality: (1 | -1)[] = [];
   const push = (p: THREE.Vector3): number => {
     core.push(p);
     return core.length - 1;
@@ -133,17 +159,22 @@ export function appendKnot(
       y = yy;
     }
     const loopStartPos = core[loopStart + 1].clone();
-    sites.push({ coreLocal: tuckMid, otherPos: loopStartPos, otherIsBase: false, phi: Math.PI, locking: true });
-    sites.push({ coreLocal: tuckMid + 2, otherPos: end.clone(), otherIsBase: true, phi: Math.PI / 2, locking: true });
-    sites.push({ coreLocal: exitMid, otherPos: core[loopMid].clone(), otherIsBase: false, phi: Math.PI / 2, locking: false });
+    sites.push({ coreLocal: tuckMid, otherPos: loopStartPos, otherIsBase: false, phi: Math.PI, locking: true, sign: 1 });
+    sites.push({ coreLocal: tuckMid + 2, otherPos: end.clone(), otherIsBase: true, phi: Math.PI / 2, locking: true, sign: 1 });
+    sites.push({ coreLocal: exitMid, otherPos: core[loopMid].clone(), otherIsBase: false, phi: Math.PI / 2, locking: false, sign: 1 });
   } else {
     // Half-hitch lock(s): the tail circles the standing (previous) turn's
     // strand in the radial/axial plane at a nearly constant angle.
-    const loops = kind === 'hitch2' ? 2 : 1;
+    const loops = kind === 'hitch' ? 1 : 2;
     let theta = thetaE;
     let y = yE;
     for (let loop = 0; loop < loops; loop++) {
-      const thetaC = theta + 0.18;
+      // Square reverses the second half-knot's chirality; granny and
+      // hitch2 repeat it. dir flips both the circle direction and the
+      // angular feed, mirroring the loop.
+      const dir: 1 | -1 = kind === 'square' && loop === 1 ? -1 : 1;
+      halfChirality.push(dir);
+      const thetaC = theta + 0.18 * dir;
       // Standing strand centre at thetaC: the wrap strand one turn back
       // from the tail's angle — always anchored on the wrap end (yE),
       // not on the previous loop's exit height.
@@ -166,17 +197,17 @@ export function appendKnot(
       let tuckIdx = -1;
       let belowIdx = -1;
       for (let psi = dPsi; psi < Math.PI * 2 - 1e-6; psi += dPsi) {
-        const r = cR + rho * Math.sin(psi);
-        const yy = yStand + rho * Math.cos(psi);
+        const r = cR + rho * Math.sin(dir * psi);
+        const yy = yStand + rho * Math.cos(dir * psi);
         const idx = push(cyl(r, yy, thetaC));
         if (Math.abs(psi - Math.PI * 1.5) < dPsi / 2 + 0.01) tuckIdx = idx;
         if (Math.abs(psi - Math.PI) < dPsi / 2 + 0.01) belowIdx = idx;
       }
       push(cyl(cR, yStand + rho, thetaC));
       const centre = cyl(cR, yStand, thetaC);
-      if (tuckIdx >= 0) sites.push({ coreLocal: tuckIdx, otherPos: centre, otherIsBase: true, phi: Math.PI, locking: true });
-      if (belowIdx >= 0) sites.push({ coreLocal: belowIdx, otherPos: centre, otherIsBase: true, phi: Math.PI / 2, locking: true });
-      theta = thetaC + 0.37;
+      if (tuckIdx >= 0) sites.push({ coreLocal: tuckIdx, otherPos: centre, otherIsBase: true, phi: Math.PI, locking: true, sign: dir });
+      if (belowIdx >= 0) sites.push({ coreLocal: belowIdx, otherPos: centre, otherIsBase: true, phi: Math.PI / 2, locking: true, sign: dir });
+      theta = thetaC + 0.37 * dir;
       y = yStand + rho;
     }
     // Exit tail: a few points axially along the surface.
@@ -220,13 +251,13 @@ export function appendKnot(
     const b = site.otherIsBase
       ? nearest(site.otherPos, Math.max(0, baseCount - 90), baseCount - 1)
       : nearest(site.otherPos, baseCount, baseCount + core.length - 1);
-    if (b >= 0 && b !== a) pairs.push({ a, b, phi: site.phi, locking: site.locking });
+    if (b >= 0 && b !== a) pairs.push({ a, b, phi: site.phi, locking: site.locking, sign: site.sign });
   }
   const lockingPhi = pairs.filter((p) => p.locking).reduce((s, p) => s + p.phi, 0);
 
   return {
     tight: full,
     rest: [...baseRest, ...restCore],
-    meta: { kind, pairs, coreStart: baseCount, coreEnd: baseCount + core.length - 1, lockingPhi },
+    meta: { kind, pairs, coreStart: baseCount, coreEnd: baseCount + core.length - 1, lockingPhi, halfChirality },
   };
 }

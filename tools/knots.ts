@@ -127,19 +127,32 @@ function run(kind: string) {
   };
 }
 
-const results = [run('none'), run('lark'), run('hitch2')];
+const results = [run('none'), run('lark'), run('hitch2'), run('square'), run('granny')];
 for (const r of results) {
   const rep = r.report
     ? `knot=${r.report.kind} pairs=${r.report.pairs} latched=${r.report.latchedLocking}/${r.report.lockingPairs} maxPairSlip=${r.report.maxSlipMm}mm state=${r.report.state}`
     : 'knot=none';
   console.log(
-    `${r.kind.padEnd(7)}: particles=${r.particles} wrap loosening ${r.loosenMm.toFixed(1)}mm | tail slip rel ${r.relSlipMm.toFixed(1)}mm | mean axial drift ${r.meanDriftPct.toFixed(1)}% | ${rep}`,
+    `${r.kind.padEnd(7)}: topology=${r.report?.topology ?? '-'}  particles=${r.particles} wrap loosening ${r.loosenMm.toFixed(1)}mm | tail slip rel ${r.relSlipMm.toFixed(1)}mm | mean axial drift ${r.meanDriftPct.toFixed(1)}% | ${rep}`,
   );
 }
 
 const none = results[0];
 const lark = results[1];
 const hitch = results[2];
+const square = results[3];
+const granny = results[4];
+// Scheme-A square/granny: identical particle count and sum phi, only the
+// second loop's chirality differs — the capstan latch pricing cannot
+// distinguish them, so topology classification is gated statically and
+// the dynamic numbers are reported as measured. Square must at least
+// hold the cinch like hitch2; whether granny measurably slips more is
+// an experimental result, printed either way, never tuned into existence.
+console.log(
+  `square vs granny dynamics: loosening ${square.loosenMm.toFixed(2)}mm vs ${granny.loosenMm.toFixed(2)}mm, ` +
+  `states ${square.report?.state} vs ${granny.report?.state}, ` +
+  `maxPairSlip ${square.report?.maxSlipMm}mm vs ${granny.report?.maxSlipMm}mm`,
+);
 // The knot's job is to stop the tail feeding through and loosening the
 // wrap; whole-wrap migration on the tapered part is the bind anchors'
 // domain (off here by design) and is only reported. The lark's head is
@@ -150,6 +163,10 @@ const ok =
   hitch.loosenMm <= 1.5 &&
   lark.loosenMm <= 1.5 &&
   (lark.report?.maxSlipMm ?? 99) <= 5 &&
-  none.loosenMm >= 2.5;
+  none.loosenMm >= 2.5 &&
+  square.report?.topology === 'square' &&
+  granny.report?.topology === 'granny' &&
+  square.particles === granny.particles &&
+  square.loosenMm <= 1.5;
 console.log(ok ? 'knots checks passed' : 'knots checks FAILED');
 process.exit(ok ? 0 : 1);

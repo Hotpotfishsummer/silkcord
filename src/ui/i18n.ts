@@ -384,6 +384,8 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       lark: '云雀结 (Lark\u2019s Head)',
       hitch: '半结锁 (Half Hitch)',
       hitch2: '双半结锁 (Two Half Hitches)',
+      square: '方结式收尾（反向双半结）',
+      granny: '奶奶结式收尾（同向双半结）',
     },
     parts: {
       torso: '躯干',
@@ -667,6 +669,8 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       lark: 'Lark\u2019s Head',
       hitch: 'Half Hitch',
       hitch2: 'Two Half Hitches',
+      square: 'Square-style finish (reversed halves)',
+      granny: 'Granny-style finish (same-direction halves)',
     },
     parts: {
       torso: 'Torso',

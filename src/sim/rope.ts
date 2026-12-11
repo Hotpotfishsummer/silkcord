@@ -1401,6 +1401,8 @@ export class Rope {
     coreStart: number;
     coreEnd: number;
     state: 'locked' | 'friction-held' | 'slipping';
+    /** Static topology class for double-half finishes (square vs granny). */
+    topology: 'square' | 'granny' | null;
   } | null {
     const meta = this.knotMeta;
     if (!meta) return null;
@@ -1429,6 +1431,12 @@ export class Rope {
       coreStart: meta.coreStart,
       coreEnd: meta.coreEnd,
       state,
+      topology:
+        meta.halfChirality.length === 2
+          ? meta.halfChirality[0] === meta.halfChirality[1]
+            ? 'granny'
+            : 'square'
+          : null,
     };
   }
 
