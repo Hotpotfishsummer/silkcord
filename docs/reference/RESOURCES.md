@@ -142,6 +142,16 @@ silkcord 前几轮调研已验证的项目。每条注明「对我们有什么�
   材料标架+WASM，与我们模板闩锁互为路线对照；SAB worker
   并行受 GitHub Pages 无响应头所限，登记为托管约束。
 
+### Vidarchan stockings — https://vidar.games/posts/vidarchan-stockings/
+- Unity URP 丝袜捏拉撕裂（方法学自 Filament，撕裂规则学自
+  Sakura Rabbit《A Thread of Silk》），另有 three.js 可玩版
+  https://vidar.games/play/snag-studio/ 。详见同目录
+  `vidar-stockings/ANALYSIS.md`。
+- **对我们**：UV 损伤贴图三通道（剩余纱/开口/聚集纱）+ 逐通道
+  min 合并、抽丝梯 12–22 lane、撕裂生长/合并规则、开口内皮肤
+  隆起 2.6mm + 纱下光衰减 36%、20D 拖距极限 15.4cm 标定。
+  逐顶点损伤场画不出梯（分辨率差两数量级），二期叠贴图层。
+
 ## 三、人体模型与动作（中期储备）
 
 ### MakeHuman / MPFB — http://www.makehumancommunity.org
