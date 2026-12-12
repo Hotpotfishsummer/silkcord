@@ -22,8 +22,9 @@ body {
 }
 
 /* Refine lil-gui for bilingual readability */
+.lil-gui.lil-auto-place,
 .lil-gui.root {
-  --width: 315px;
+  --width: 360px;
   --name-width: 48%;
   --font-family: var(--hud-font);
   --font-size: 12px;
@@ -249,6 +250,7 @@ body {
   .hud-controls-hint {
     display: none;
   }
+  .lil-gui.lil-auto-place,
   .lil-gui.root {
     top: auto !important;
     bottom: 14px !important;

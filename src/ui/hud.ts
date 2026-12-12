@@ -205,8 +205,27 @@ export function buildHud(
     presetButtons.set(id, btn);
   }
 
+  // Collapsible quick-preset card, collapsed by default.
+  const collapseBtn = document.createElement('button');
+  collapseBtn.type = 'button';
+  collapseBtn.className = 'lang-btn';
+  collapseBtn.textContent = '▸';
+  collapseBtn.title = '展开/收起快捷绑法';
+  let hudCollapsed = true;
+  const applyCollapse = () => {
+    presetLabel.style.display = hudCollapsed ? 'none' : '';
+    presetGrid.style.display = hudCollapsed ? 'none' : '';
+    subtitleEl.style.display = hudCollapsed ? 'none' : '';
+    collapseBtn.textContent = hudCollapsed ? '▸' : '▾';
+  };
+  collapseBtn.addEventListener('click', () => {
+    hudCollapsed = !hudCollapsed;
+    applyCollapse();
+  });
+  header.appendChild(collapseBtn);
   card.append(header, presetLabel, presetGrid);
   topLeft.appendChild(card);
+  applyCollapse();
 
   const bottomLeft = document.createElement('div');
   bottomLeft.className = 'hud-bottom-left';

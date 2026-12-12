@@ -36,6 +36,8 @@ export interface Settings {
   /** Rope-driven garment damage accumulation + tear rendering. */
   clothDamage: boolean;
   clothDamageStrength: number;
+  /** Pinch-drag the garment/skin; tearing at the tension limit. */
+  skinDrag: boolean;
   tightness: number;
   friction: number;
   skinSoftness: number;
@@ -170,6 +172,31 @@ export function buildPanel(
   initialLang: Lang = 'zh',
 ): PanelHandle {
   const gui = new GUI({ title: MESSAGES[initialLang].guiTitle });
+  // Resizable panel: drag the left edge; width persists.
+  {
+    const el = gui.domElement;
+    const saved = Number(localStorage.getItem('silkcord-panel-width'));
+    if (saved >= 280 && saved <= 640) el.style.setProperty('--width', `${saved}px`);
+    let resizing = false;
+    el.addEventListener('pointerdown', (e) => {
+      const rect = el.getBoundingClientRect();
+      if (e.clientX - rect.left < 8) {
+        resizing = true;
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+    window.addEventListener('pointermove', (e) => {
+      if (!resizing) return;
+      const rect = el.getBoundingClientRect();
+      const width = Math.round(Math.min(640, Math.max(280, rect.right - e.clientX)));
+      el.style.setProperty('--width', `${width}px`);
+      localStorage.setItem('silkcord-panel-width', String(width));
+    });
+    window.addEventListener('pointerup', () => {
+      resizing = false;
+    });
+  }
   const allControllers: Controller[] = [];
 
   const softTissueFolder = gui.addFolder(MESSAGES[initialLang].folders.softTissue);
@@ -330,6 +357,9 @@ export function buildPanel(
     .onChange(callbacks.onDisplayChange);
   const clothDamageStrengthCtrl = clothFolder
     .add(settings, 'clothDamageStrength', 0, 3, 0.1)
+    .onChange(callbacks.onDisplayChange);
+  const skinDragCtrl = clothFolder
+    .add(settings, 'skinDrag')
     .onChange(callbacks.onDisplayChange);
   const repairClothCtrl = clothFolder.add({ repairCloth: callbacks.onClothChange }, 'repairCloth');
   const demoCorsetCtrl = clothFolder.add({ demoCorset: callbacks.onDemoCorset }, 'demoCorset');
@@ -592,6 +622,7 @@ export function buildPanel(
     clothSheenCtrl,
     clothDamageCtrl,
     clothDamageStrengthCtrl,
+    skinDragCtrl,
     repairClothCtrl,
     tightnessCtrl,
     frictionCtrl,
@@ -679,6 +710,7 @@ export function buildPanel(
     clothSheenCtrl.name(msg.labels.clothSheen);
     clothDamageCtrl.name(msg.labels.clothDamage);
     clothDamageStrengthCtrl.name(msg.labels.clothDamageStrength);
+    skinDragCtrl.name(msg.labels.skinDrag);
     repairClothCtrl.name(msg.labels.repairCloth);
     demoCorsetCtrl.name(msg.labels.demoCorset);
 

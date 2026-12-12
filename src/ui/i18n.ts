@@ -97,6 +97,7 @@ export interface I18nMessages {
     clothSheen: string;
     clothDamage: string;
     clothDamageStrength: string;
+    skinDrag: string;
     repairCloth: string;
     demoCorset: string;
     measureRom: string;
@@ -290,7 +291,8 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       clothPreset: '布料服装',
       clothDenier: '丝袜丹尼尔 (D)',
       clothSheen: '应变光泽/变薄',
-      clothDamage: '绳索磨损/撕裂损伤',
+      clothDamage: '衣服撕裂（绳索磨损）',
+      skinDrag: '皮肤/丝袜拖拽',
       clothDamageStrength: '损伤速率',
       repairCloth: '修复服装（重置损伤）',
       demoCorset: '演示：束腰布带 + 绳索耦合',
@@ -579,7 +581,8 @@ export const MESSAGES: Record<Lang, I18nMessages> = {
       clothPreset: 'Garment',
       clothDenier: 'Stocking Denier (D)',
       clothSheen: 'Strain Sheen/Thinning',
-      clothDamage: 'Rope Wear / Tear Damage',
+      clothDamage: 'Garment Tearing (rope wear)',
+      skinDrag: 'Skin / Stocking Drag',
       clothDamageStrength: 'Damage Rate',
       repairCloth: 'Repair Garment (reset damage)',
       demoCorset: 'Demo: Cinched Corset + Rope',

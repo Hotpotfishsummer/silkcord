@@ -410,6 +410,7 @@ export class Cloth {
       const axisPoint = new THREE.Vector3();
       const radialDir = new THREE.Vector3();
       const probePoint = new THREE.Vector3();
+      let pieceIndex = 0;
       for (const piece of pieces) {
         for (let r = 0; r <= piece.rows; r++) {
           for (let c = 0; c < piece.cols; c++) {
@@ -609,7 +610,9 @@ export class Cloth {
             this.prevPos[idx * 3] = v.x;
             this.prevPos[idx * 3 + 1] = v.y;
             this.prevPos[idx * 3 + 2] = v.z;
-            this.uvs[idx * 2] = c / piece.cols;
+            // Pieces tile the U axis so the UV damage texture does not
+            // mirror one leg's tears onto the other.
+            this.uvs[idx * 2] = (pieceIndex + c / piece.cols) / pieces.length;
             this.uvs[idx * 2 + 1] = r / piece.rows;
             {
               // Every vertex records its generation spot in a part-local
@@ -629,6 +632,7 @@ export class Cloth {
             }
           }
         }
+        pieceIndex++;
       }
     }
 

@@ -6,6 +6,8 @@ import { buildSubdividedVrmSkin } from './body/vrmSubdiv';
 import { detectSelfCollisions } from './body/selfCollision';
 import { BodyView } from './render/bodyView';
 import { ClothView } from './render/clothView';
+import { DamageTexture } from './render/damageTexture';
+import { SkinDrag } from './ui/skinDrag';
 import { createHighPerfWebGLRenderer, probeGpuCapabilities } from './render/gpuContext';
 import { DiagRecorder } from './ui/diagRecorder';
 import { RopeTube } from './render/ropeTube';
@@ -169,14 +171,18 @@ const clothMaterial = new THREE.MeshStandardMaterial({
  */
 const clothSheenUniform = { value: 0.7 };
 const clothDamageUniform = { value: 1 };
+const damageTexture = new DamageTexture();
+const damageTexUniform = { value: damageTexture.texture };
+clothMaterial.defines = { USE_UV: '' };
 clothMaterial.onBeforeCompile = (shader) => {
   shader.uniforms.uClothSheen = clothSheenUniform;
   shader.uniforms.uClothDamage = clothDamageUniform;
+  shader.uniforms.uDamageTex = damageTexUniform;
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', '#include <common>\nattribute float aStrain;\nattribute float aDamage;\nvarying float vStrain;\nvarying float vDamage;')
     .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStrain = aStrain;\nvDamage = aDamage;');
   shader.fragmentShader = shader.fragmentShader
-    .replace('#include <common>', '#include <common>\nvarying float vStrain;\nvarying float vDamage;\nuniform float uClothSheen;\nuniform float uClothDamage;')
+    .replace('#include <common>', '#include <common>\nvarying float vStrain;\nvarying float vDamage;\nuniform float uClothSheen;\nuniform float uClothDamage;\nuniform sampler2D uDamageTex;')
     .replace(
       '#include <color_fragment>',
       `#include <color_fragment>
@@ -191,6 +197,10 @@ clothMaterial.onBeforeCompile = (shader) => {
         diffuseColor.a *= 1.0 - smoothstep(0.3, 1.0, dmg) * 0.85;
         float lip = smoothstep(0.8, 1.0, dmg) * (1.0 - smoothstep(1.0, 1.15, dmg));
         diffuseColor.rgb *= 1.0 - lip * 0.45;
+        // UV damage texture: painted tears/ladders (yarn remaining).
+        float yarn = mix(1.0, texture2D(uDamageTex, vUv).r, uClothDamage);
+        if (yarn < 0.04) discard;
+        diffuseColor.a *= smoothstep(0.04, 0.55, yarn);
       }`,
     )
     .replace(
@@ -199,7 +209,7 @@ clothMaterial.onBeforeCompile = (shader) => {
       roughnessFactor = mix(roughnessFactor, 0.22, clamp(vStrain / 0.25, 0.0, 1.0) * uClothSheen);`,
     );
 };
-clothMaterial.customProgramCacheKey = () => 'cloth-sheen-v2';
+clothMaterial.customProgramCacheKey = () => 'cloth-sheen-v3';
 
 const settings: Settings = {
   pose: {
@@ -239,6 +249,7 @@ const settings: Settings = {
   clothSheen: 0.7,
   clothDamage: true,
   clothDamageStrength: 1,
+  skinDrag: true,
   tightness: 0.9,
   friction: 0.75,
   skinSoftness: 0.7,
@@ -316,6 +327,30 @@ let gpuFallbackReason: string | null = null;
 /** Diagnostic log recorder (panel toggle -> JSON download on stop). */
 const diag = new DiagRecorder();
 
+const skinDrag = new SkinDrag({
+  dom: renderer.domElement,
+  camera,
+  getCloth: () => (cloth && clothView ? { cloth, mesh: clothView.mesh } : null),
+  isEnabled: () => settings.skinDrag && settings.clothPreset !== 'none',
+  tearLimitM: () => 0.154 * Math.sqrt(Math.max(20, settings.clothDenier) / 20),
+  onTear: (u, v, pullDirV) => {
+    if (!settings.clothDamage) return;
+    damageTexture.paintTear(u, v, 0.02, 0.05, pullDirV);
+    paintedTears.push({ u, v });
+    if (cloth) {
+      for (let i = 0; i < cloth.vertexCount; i++) {
+        if (Math.abs(cloth.uvs[i * 2] - u) < 0.02 && Math.abs(cloth.uvs[i * 2 + 1] - v) < 0.05) {
+          cloth.damage[i] = Math.max(cloth.damage[i], 1.2);
+          tornVerts.add(i);
+        }
+      }
+    }
+  },
+  setControlsEnabled: (enabled) => {
+    controls.enabled = enabled;
+  },
+});
+
 function rebuildCloth(): void {
   diag.event('cloth-rebuild', {
     preset: settings.clothPreset,
@@ -363,6 +398,40 @@ function rebuildCloth(): void {
   clothMaterial.needsUpdate = true;
   clothView = new ClothView(cloth, clothMaterial);
   scene.add(clothView.mesh);
+  damageTexture.reset();
+  tornVerts.clear();
+  runVerts.clear();
+  paintedTears.length = 0;
+}
+
+/** Verts whose damage already painted a tear / a run into the texture. */
+const tornVerts = new Set<number>();
+const runVerts = new Set<number>();
+const paintedTears: { u: number; v: number }[] = [];
+
+/**
+ * Damage-field thresholds paint into the UV texture: crossing 0.55
+ * draws a faint run, crossing 1.0 tears a hole with ladders (merged
+ * by per-channel minimum, so nearby tears join). One paint per frame
+ * region keeps rope-cinch tears from spamming the canvas.
+ */
+function scanDamageTears(): void {
+  if (!cloth || !settings.clothDamage) return;
+  for (let i = 0; i < cloth.vertexCount; i++) {
+    const d = cloth.damage[i];
+    if (d >= 1 && !tornVerts.has(i)) {
+      tornVerts.add(i);
+      const u = cloth.uvs[i * 2];
+      const v = cloth.uvs[i * 2 + 1];
+      if (!paintedTears.some((t) => Math.abs(t.u - u) < 0.02 && Math.abs(t.v - v) < 0.05)) {
+        paintedTears.push({ u, v });
+        damageTexture.paintTear(u, v, 0.012, 0.03);
+      }
+    } else if (d >= 0.55 && !runVerts.has(i) && !tornVerts.has(i)) {
+      runVerts.add(i);
+      damageTexture.paintRun(cloth.uvs[i * 2], cloth.uvs[i * 2 + 1]);
+    }
+  }
 }
 
 function syncTissueParams(): void {
@@ -1195,6 +1264,7 @@ function frame(): void {
   let steps = 0;
   let tissueMs = 0;
   let clothRopeMs = 0;
+  skinDrag.clearOffsets(cloth);
   while (accumulator >= stepDt && steps < maxSubFrames) {
     const sig =
       activeTies.map((t) => t.id).join(',') +
@@ -1416,6 +1486,8 @@ function frame(): void {
         pressureMapView.update(pressureMap, settings.pressureMapMode);
       }
     }
+    scanDamageTears();
+    skinDrag.applyOffsets(cloth);
     clothView?.update();
     for (const { rope, tube } of entries) {
       if (settings.showPressure) {
